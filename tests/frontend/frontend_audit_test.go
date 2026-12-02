@@ -1,0 +1,676 @@
+package frontend_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	root := filepath.Clean(filepath.Join(wd, "..", ".."))
+	if _, err := os.Stat(filepath.Join(root, "docs")); err != nil {
+		t.Fatalf("could not locate repo root from %s: %v", wd, err)
+	}
+	return root
+}
+
+func frontendDir(t *testing.T) string {
+	return filepath.Join(repoRoot(t), "frontend")
+}
+
+func collectFiles(t *testing.T, dir string, ext string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if ext == "" || strings.EqualFold(filepath.Ext(path), ext) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	return files
+}
+
+// stripDartComments preserves newlines so line numbers remain exact.
+func stripDartComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	n := len(src)
+	i := 0
+	for i < n {
+		// Check line comment
+		if i+1 < n && src[i] == '/' && src[i+1] == '/' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Check block comment
+		if i+1 < n && src[i] == '/' && src[i+1] == '*' {
+			i += 2
+			for i < n {
+				if i+1 < n && src[i] == '*' && src[i+1] == '/' {
+					i += 2
+					break
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		// Preserve string literals without interpreting // or /* inside them
+		if src[i] == '\'' || src[i] == '"' || (src[i] == 'r' && i+1 < n && (src[i+1] == '\'' || src[i+1] == '"')) {
+			raw := false
+			if src[i] == 'r' {
+				raw = true
+				b.WriteByte(src[i])
+				i++
+			}
+			quote := src[i]
+			triple := i+2 < n && src[i+1] == quote && src[i+2] == quote
+			if triple {
+				b.WriteString(src[i : i+3])
+				i += 3
+				for i < n {
+					if !raw && src[i] == '\\' && i+1 < n {
+						b.WriteByte(src[i])
+						b.WriteByte(src[i+1])
+						i += 2
+						continue
+					}
+					if i+2 < n && src[i] == quote && src[i+1] == quote && src[i+2] == quote {
+						b.WriteString(src[i : i+3])
+						i += 3
+						break
+					}
+					b.WriteByte(src[i])
+					i++
+				}
+			} else {
+				b.WriteByte(src[i])
+				i++
+				for i < n {
+					if !raw && src[i] == '\\' && i+1 < n {
+						b.WriteByte(src[i])
+						b.WriteByte(src[i+1])
+						i += 2
+						continue
+					}
+					ch := src[i]
+					b.WriteByte(ch)
+					i++
+					if ch == quote || ch == '\n' {
+						break
+					}
+				}
+			}
+			continue
+		}
+		b.WriteByte(src[i])
+		i++
+	}
+	return b.String()
+}
+
+func TestWarmPaperTokensAndTypography(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+	if len(dartFiles) == 0 {
+		t.Fatalf("no .dart files found under %s", libDir)
+	}
+
+	var allCode strings.Builder
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		allCode.WriteString(stripDartComments(string(raw)))
+		allCode.WriteByte('\n')
+	}
+	code := allCode.String()
+
+	requiredHex := []struct {
+		name string
+		hex  string
+	}{
+		{"bg.paper", "FAF7F2"},
+		{"bg.card", "FFFFFF"},
+		{"bg.subtle", "F3EFE6"},
+		{"border.hairline", "E7E2D8"},
+		{"text.primary", "1C1917"},
+		{"text.muted", "8C857B"},
+		{"accent.terracotta", "C85A32"},
+		{"accent.sage", "4F775A"},
+	}
+
+	for _, tok := range requiredHex {
+		re := regexp.MustCompile(`(?i)(?:#|0xFF)` + tok.hex)
+		if !re.MatchString(code) {
+			t.Errorf("missing Warm Paper Light color token %s (#%s / 0xFF%s) in frontend/lib/", tok.name, tok.hex, tok.hex)
+		}
+	}
+
+	// Verify pubspec.yaml bundled font config and zero forbidden dependencies
+	pubspecPath := filepath.Join(fe, "pubspec.yaml")
+	pubspecBytes, err := os.ReadFile(pubspecPath)
+	if err != nil {
+		t.Fatalf("missing frontend/pubspec.yaml: %v", err)
+	}
+	var pubspecNonComments []string
+	for _, line := range strings.Split(string(pubspecBytes), "\n") {
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = line[:idx]
+		}
+		pubspecNonComments = append(pubspecNonComments, line)
+	}
+	pubspec := strings.Join(pubspecNonComments, "\n")
+
+	if !strings.Contains(pubspec, "fonts:") {
+		t.Errorf("frontend/pubspec.yaml missing bundled 'fonts:' section")
+	}
+	for _, family := range []string{"Newsreader", "Plus Jakarta Sans", "JetBrains Mono"} {
+		if !strings.Contains(pubspec, family) {
+			t.Errorf("frontend/pubspec.yaml missing bundled font family %q", family)
+		}
+	}
+	for _, forbiddenDep := range []string{"google_fonts", "webview_flutter", "firebase_analytics", "google_mobile_ads"} {
+		if strings.Contains(pubspec, forbiddenDep) {
+			t.Errorf("frontend/pubspec.yaml contains forbidden dependency %q", forbiddenDep)
+		}
+	}
+}
+
+func TestAppShellAndSongbookHomeUI(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+
+	var allCode strings.Builder
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		allCode.WriteString(stripDartComments(string(raw)))
+		allCode.WriteByte('\n')
+	}
+	code := allCode.String()
+
+	// 3 bottom nav tabs
+	for _, tab := range []string{"Songbook", "Discover", "Chords"} {
+		re := regexp.MustCompile(`['"]` + regexp.QuoteMeta(tab) + `['"]`)
+		if !re.MatchString(code) {
+			t.Errorf("missing bottom navigation tab label %q in frontend/lib/", tab)
+		}
+	}
+
+	// Songbook Home filter pills
+	for _, pill := range []string{"All", "NIKI", "Taylor Swift", "Slow & Easy", "Saved"} {
+		re := regexp.MustCompile(`['"]` + regexp.QuoteMeta(pill) + `['"]`)
+		if !re.MatchString(code) {
+			t.Errorf("missing Songbook Home filter pill %q in frontend/lib/", pill)
+		}
+	}
+
+	// Continue Playing card
+	if !regexp.MustCompile(`(?i)Continue Playing`).MatchString(code) {
+		t.Errorf("missing 'Continue Playing' card text in frontend/lib/")
+	}
+
+	// All 9 curated starter songs present in bundled frontend repository
+	starterTitles := []string{
+		"Lose",
+		"La La Lost You",
+		"Did You Like Her in the Morning",
+		"Backburner",
+		"Lover",
+		"Cardigan",
+		"Champagne Problems",
+		"All Too Well (Acoustic)",
+		"Invisible String",
+	}
+	for _, title := range starterTitles {
+		re := regexp.MustCompile(`['"]` + regexp.QuoteMeta(title) + `['"]`)
+		if !re.MatchString(code) {
+			t.Errorf("missing curated starter song %q in frontend/lib/", title)
+		}
+	}
+
+	// Touch targets >= 48px and song row height >= 72px
+	if !regexp.MustCompile(`\b48(?:\.0)?\b`).MatchString(code) {
+		t.Errorf("missing >= 48px minimum touch target constant/dimension in frontend/lib/")
+	}
+	if !regexp.MustCompile(`\b72(?:\.0)?\b`).MatchString(code) {
+		t.Errorf("missing >= 72px minimum song row height constant/dimension in frontend/lib/")
+	}
+}
+
+func TestLocalRepositoryContractAndModels(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+
+	var allCode strings.Builder
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		allCode.WriteString(stripDartComments(string(raw)))
+		allCode.WriteByte('\n')
+	}
+	code := allCode.String()
+
+	// 9 LocalSongRepository methods from docs/api_local_data_contract.md Section 3
+	requiredMethods := []string{
+		"listSongs",
+		"getLastPlayedSong",
+		"getSongDetail",
+		"saveSongOffline",
+		"toggleFavorite",
+		"updateScrollSpeed",
+		"listChords",
+		"getChordTransition",
+		"parseRawChordPro",
+	}
+	for _, m := range requiredMethods {
+		re := regexp.MustCompile(`\b` + m + `\s*\(`)
+		if !re.MatchString(code) {
+			t.Errorf("missing LocalSongRepository method %q in frontend/lib/", m)
+		}
+	}
+
+	// Canonical domain models
+	requiredModels := []string{
+		"SongSummary",
+		"SongDetail",
+		"SongSection",
+		"LyricLine",
+		"ChordToken",
+		"RawSongInput",
+		"ChordVoicing",
+		"ChordTransition",
+		"AnchorDot",
+	}
+	for _, cls := range requiredModels {
+		re := regexp.MustCompile(`\bclass\s+` + cls + `\b`)
+		if !re.MatchString(code) {
+			t.Errorf("missing canonical model class %q in frontend/lib/", cls)
+		}
+	}
+
+	// Key contract fields
+	requiredFields := []string{
+		"tempoLabel",
+		"capoFret",
+		"strummingPattern",
+		"originalKey",
+		"isFavorite",
+		"lastScrollSpeed",
+		"activeChords",
+		"charIndex",
+		"originalSymbol",
+		"wasSimplified",
+		"isBarre",
+		"easyAlternative",
+		"frets",
+		"fingers",
+		"baseFret",
+		"beginnerTip",
+		"usedInSongIds",
+		"fromChord",
+		"toChord",
+		"anchorDots",
+		"stringIndex",
+		"coachingTip",
+		"recommendedBpm",
+	}
+	for _, fld := range requiredFields {
+		re := regexp.MustCompile(`\b` + fld + `\b`)
+		if !re.MatchString(code) {
+			t.Errorf("missing canonical model field %q in frontend/lib/", fld)
+		}
+	}
+}
+
+func TestAntiSlopEnforcement(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+
+	bannedPatterns := []struct {
+		name string
+		re   *regexp.Regexp
+	}{
+		{"LinearGradient", regexp.MustCompile(`\bLinearGradient\b`)},
+		{"RadialGradient", regexp.MustCompile(`\bRadialGradient\b`)},
+		{"SweepGradient", regexp.MustCompile(`\bSweepGradient\b`)},
+		{"BoxShadow", regexp.MustCompile(`\bBoxShadow\b`)},
+		{"BackdropFilter", regexp.MustCompile(`\bBackdropFilter\b`)},
+		{"CircularProgressIndicator", regexp.MustCompile(`\bCircularProgressIndicator\b`)},
+		{"LinearProgressIndicator", regexp.MustCompile(`\bLinearProgressIndicator\b`)},
+		{"RefreshProgressIndicator", regexp.MustCompile(`\bRefreshProgressIndicator\b`)},
+		{"WebView", regexp.MustCompile(`(?i)\bWebView(?:Widget|Controller)?\b|webview_flutter`)},
+		{"Image.network", regexp.MustCompile(`\bImage\.network\b`)},
+		{"google_fonts", regexp.MustCompile(`\bgoogle_fonts\b`)},
+		{"remote HTTP/HTTPS URL", regexp.MustCompile(`https?://`)},
+		{"gamification streak", regexp.MustCompile(`(?i)\bstreaks?\b`)},
+		{"gamification XP", regexp.MustCompile(`(?i)\bxp\b`)},
+	}
+
+	elevationRe := regexp.MustCompile(`\belevation\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		rel, _ := filepath.Rel(repoRoot(t), f)
+		rel = filepath.ToSlash(rel)
+		cleaned := stripDartComments(string(raw))
+		lines := strings.Split(cleaned, "\n")
+
+		for idx, line := range lines {
+			lineNum := idx + 1
+			for _, pat := range bannedPatterns {
+				if pat.re.MatchString(line) {
+					t.Errorf("anti-slop violation [%s] at %s:%d -> %s", pat.name, rel, lineNum, strings.TrimSpace(line))
+				}
+			}
+			for _, m := range elevationRe.FindAllStringSubmatch(line, -1) {
+				val, err := strconv.ParseFloat(m[1], 64)
+				if err == nil && val > 0 {
+					t.Errorf("anti-slop violation [elevation > 0 (%s)] at %s:%d -> %s", m[1], rel, lineNum, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+}
+
+func TestStaticDartHygiene(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+
+	// Extract package name from pubspec.yaml
+	pubspecBytes, err := os.ReadFile(filepath.Join(fe, "pubspec.yaml"))
+	if err != nil {
+		t.Fatalf("read pubspec.yaml: %v", err)
+	}
+	pkgName := ""
+	nameRe := regexp.MustCompile(`(?m)^name:\s*([a-zA-Z0-9_]+)`)
+	if m := nameRe.FindSubmatch(pubspecBytes); len(m) == 2 {
+		pkgName = string(m[1])
+	}
+	if pkgName == "" {
+		t.Errorf("could not parse 'name:' from frontend/pubspec.yaml")
+	}
+
+	importRe := regexp.MustCompile(`(?m)^\s*(?:import|export|part)\s+['"]([^'"]+)['"]`)
+
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		rel, _ := filepath.Rel(repoRoot(t), f)
+		rel = filepath.ToSlash(rel)
+		src := string(raw)
+
+		if err := checkBalancedDelimiters(src); err != nil {
+			t.Errorf("syntax balance error in %s: %v", rel, err)
+		}
+
+		cleaned := stripDartComments(src)
+		for _, m := range importRe.FindAllStringSubmatch(cleaned, -1) {
+			target := m[1]
+			if strings.HasPrefix(target, "dart:") {
+				continue
+			}
+			if strings.HasPrefix(target, "package:") {
+				if pkgName != "" && strings.HasPrefix(target, "package:"+pkgName+"/") {
+					subPath := strings.TrimPrefix(target, "package:"+pkgName+"/")
+					resolved := filepath.Join(libDir, filepath.FromSlash(subPath))
+					if _, err := os.Stat(resolved); err != nil {
+						t.Errorf("broken package import %q in %s (expected %s)", target, rel, filepath.ToSlash(resolved))
+					}
+				}
+				continue
+			}
+			// Relative import
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(f), filepath.FromSlash(target)))
+			if _, err := os.Stat(resolved); err != nil {
+				t.Errorf("broken relative import %q in %s (resolved to %s)", target, rel, filepath.ToSlash(resolved))
+			}
+			libAbs, _ := filepath.Abs(libDir)
+			resAbs, _ := filepath.Abs(resolved)
+			if !strings.HasPrefix(resAbs, libAbs+string(filepath.Separator)) && resAbs != libAbs {
+				t.Errorf("relative import %q in %s escapes frontend/lib/", target, rel)
+			}
+		}
+	}
+}
+
+func checkBalancedDelimiters(src string) error {
+	type frame struct {
+		ch   byte
+		line int
+	}
+	var stack []frame
+	n := len(src)
+	i := 0
+	line := 1
+
+	skipString := func(quote byte, triple bool, raw bool) {
+		for i < n {
+			if src[i] == '\n' {
+				line++
+				if !triple {
+					i++
+					return
+				}
+				i++
+				continue
+			}
+			if !raw && src[i] == '\\' && i+1 < n {
+				if src[i+1] == '\n' {
+					line++
+				}
+				i += 2
+				continue
+			}
+			if !raw && src[i] == '$' && i+1 < n && src[i+1] == '{' {
+				// String interpolation expression: recursively track braces until matching '}'
+				i += 2
+				depth := 1
+				for i < n && depth > 0 {
+					if src[i] == '\n' {
+						line++
+					} else if src[i] == '{' {
+						depth++
+					} else if src[i] == '}' {
+						depth--
+						if depth == 0 {
+							i++
+							break
+						}
+					} else if src[i] == '\'' || src[i] == '"' {
+						q := src[i]
+						t3 := i+2 < n && src[i+1] == q && src[i+2] == q
+						if t3 {
+							i += 3
+						} else {
+							i++
+						}
+						for i < n {
+							if src[i] == '\n' {
+								line++
+							}
+							if src[i] == '\\' && i+1 < n {
+								i += 2
+								continue
+							}
+							if t3 && i+2 < n && src[i] == q && src[i+1] == q && src[i+2] == q {
+								i += 3
+								break
+							}
+							if !t3 && src[i] == q {
+								i++
+								break
+							}
+							i++
+						}
+						continue
+					}
+					i++
+				}
+				continue
+			}
+			if triple {
+				if i+2 < n && src[i] == quote && src[i+1] == quote && src[i+2] == quote {
+					i += 3
+					return
+				}
+				i++
+				continue
+			}
+			if src[i] == quote {
+				i++
+				return
+			}
+			i++
+		}
+	}
+
+	for i < n {
+		ch := src[i]
+		if ch == '\n' {
+			line++
+			i++
+			continue
+		}
+		if i+1 < n && ch == '/' && src[i+1] == '/' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if i+1 < n && ch == '/' && src[i+1] == '*' {
+			i += 2
+			for i < n {
+				if src[i] == '\n' {
+					line++
+				}
+				if i+1 < n && src[i] == '*' && src[i+1] == '/' {
+					i += 2
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == 'r' && i+1 < n && (src[i+1] == '\'' || src[i+1] == '"') {
+			q := src[i+1]
+			triple := i+3 < n && src[i+2] == q && src[i+3] == q
+			if triple {
+				i += 4
+			} else {
+				i += 2
+			}
+			skipString(q, triple, true)
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			triple := i+2 < n && src[i+1] == ch && src[i+2] == ch
+			if triple {
+				i += 3
+			} else {
+				i++
+			}
+			skipString(ch, triple, false)
+			continue
+		}
+		switch ch {
+		case '{', '(', '[':
+			stack = append(stack, frame{ch: ch, line: line})
+		case '}', ')', ']':
+			if len(stack) == 0 {
+				return fmt.Errorf("unmatched closing %q at line %d", ch, line)
+			}
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			expected := map[byte]byte{'{': '}', '(': ')', '[': ']'}[top.ch]
+			if ch != expected {
+				return fmt.Errorf("mismatched %q (opened at line %d) closed by %q at line %d", top.ch, top.line, ch, line)
+			}
+		}
+		i++
+	}
+	if len(stack) > 0 {
+		top := stack[len(stack)-1]
+		return fmt.Errorf("unclosed %q opened at line %d", top.ch, top.line)
+	}
+	return nil
+}
+
+func TestBoundaryAudit(t *testing.T) {
+	root := repoRoot(t)
+
+	// 1. deploy/ must remain completely untouched (empty)
+	deployDir := filepath.Join(root, "deploy")
+	deployFiles := collectFiles(t, deployDir, "")
+	if len(deployFiles) > 0 {
+		t.Errorf("boundary violation: deploy/ is not empty, found %v", deployFiles)
+	}
+
+	// 2. backend/ must contain only backend/local/ files for Milestone 1 (no backend/proxy/ yet, no frontend or test files)
+	backendDir := filepath.Join(root, "backend")
+	backendFiles := collectFiles(t, backendDir, "")
+	if len(backendFiles) == 0 {
+		t.Errorf("backend/ has no files")
+	}
+	for _, f := range backendFiles {
+		rel, _ := filepath.Rel(backendDir, f)
+		rel = filepath.ToSlash(rel)
+		if !strings.HasPrefix(rel, "local/") {
+			t.Errorf("boundary violation: unexpected file in backend/ outside backend/local/: %s", rel)
+		}
+		if strings.HasSuffix(rel, ".dart") {
+			t.Errorf("boundary violation: Dart file inside backend/: %s", rel)
+		}
+	}
+
+	// 3. frontend/ must not contain .go or .sql files
+	feFiles := collectFiles(t, frontendDir(t), "")
+	if len(feFiles) == 0 {
+		t.Errorf("frontend/ has no files")
+	}
+	for _, f := range feFiles {
+		rel, _ := filepath.Rel(frontendDir(t), f)
+		rel = filepath.ToSlash(rel)
+		if strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, ".sql") {
+			t.Errorf("boundary violation: unexpected backend file in frontend/: %s", rel)
+		}
+	}
+}
