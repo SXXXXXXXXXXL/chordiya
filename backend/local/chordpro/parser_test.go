@@ -294,3 +294,36 @@ func TestCombinedTransposeEasyModeCharIndexSafety(t *testing.T) {
 		t.Errorf("Em+2 easy mode mismatch: %+v", plus2[2])
 	}
 }
+
+func TestStripHTMLAndScriptsHardened(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "iframe_noscript_object_embed_svg",
+			raw:  `<iframe src="https://evil.test">x</iframe><noscript><img src=x onerror=alert(1)></noscript><object data="a">bad</object><embed src="b" /><svg onload=alert(1)><path/></svg>{start_of_verse: Verse 1}` + "\n[C]Clean [FMaj7]lyrics",
+			want: "{start_of_verse: Verse 1}\n[C]Clean [FMaj7]lyrics",
+		},
+		{
+			name: "html_comments_and_nested_scripts",
+			raw:  `<!-- secret comment <script>alert(1)</script> --><scr<script>ipt>alert(2)</scr</script>ipt>[G]Oceans &amp; Engines`,
+			want: `[G]Oceans & Engines`,
+		},
+		{
+			name: "double_encoded_tags",
+			raw:  `&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;&lt;iframe src=&quot;x&quot;&gt;bad&lt;/iframe&gt;[Am]Safe line`,
+			want: `[Am]Safe line`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := StripHTMLAndScripts(tc.raw)
+			if got != tc.want {
+				t.Errorf("StripHTMLAndScripts(%q)\ngot:  %q\nwant: %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

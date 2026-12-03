@@ -119,7 +119,7 @@ class BundledLocalSongRepository implements LocalSongRepository {
     for (final _StoredSong entry in _songs.values) {
       final SongSummary song = entry.summary;
 
-      if (normalizedFilter == 'saved' && !song.isFavorite) {
+      if (normalizedFilter == 'saved' && !song.isFavorite && song.isCurated) {
         continue;
       }
       if (normalizedFilter == 'slow' &&

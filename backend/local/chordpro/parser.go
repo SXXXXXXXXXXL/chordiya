@@ -2,13 +2,23 @@ package chordpro
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 )
 
 var (
-	scriptStyleBlockRe = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
-	htmlTagRe          = regexp.MustCompile(`<[^>]+>`)
+	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+	dangerousBlockRes = []*regexp.Regexp{
+		regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`),
+		regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`),
+		regexp.MustCompile(`(?is)<iframe\b[^>]*>.*?</iframe\s*>`),
+		regexp.MustCompile(`(?is)<noscript\b[^>]*>.*?</noscript\s*>`),
+		regexp.MustCompile(`(?is)<object\b[^>]*>.*?</object\s*>`),
+		regexp.MustCompile(`(?is)<embed\b[^>]*>.*?</embed\s*>`),
+		regexp.MustCompile(`(?is)<svg\b[^>]*>.*?</svg\s*>`),
+	}
+	htmlTagRe = regexp.MustCompile(`(?s)<[^>]+>`)
 )
 
 // easySubstitutions defines deterministic beginner chord simplifications.
@@ -91,9 +101,27 @@ var minorSpellings = [12]string{"C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#",
 
 var stringNames = [6]string{"Low E", "A", "D", "G", "B", "high e"}
 
-// StripHTMLAndScripts removes any HTML/script markup while keeping ChordPro directives intact.
+// StripHTMLAndScripts removes HTML comments, dangerous blocks (script, style, iframe, noscript, object, embed, svg),
+// HTML tags, and double-encoded tags while preserving ChordPro directives and chord brackets.
 func StripHTMLAndScripts(raw string) string {
-	cleaned := scriptStyleBlockRe.ReplaceAllString(raw, "")
+	cleaned := raw
+	for i := 0; i < 5; i++ {
+		prev := cleaned
+		cleaned = stripHTMLOnce(cleaned)
+		unescaped := html.UnescapeString(cleaned)
+		if unescaped == prev {
+			break
+		}
+		cleaned = unescaped
+	}
+	return stripHTMLOnce(cleaned)
+}
+
+func stripHTMLOnce(input string) string {
+	cleaned := htmlCommentRe.ReplaceAllString(input, "")
+	for _, re := range dangerousBlockRes {
+		cleaned = re.ReplaceAllString(cleaned, "")
+	}
 	cleaned = htmlTagRe.ReplaceAllString(cleaned, "")
 	return cleaned
 }

@@ -356,6 +356,15 @@ func (r *SQLiteRepository) GetSongDetail(id string, easyMode bool, transposeSemi
 
 // SaveSongOffline normalizes and stores a Discover or Quick-Paste song into local SQLite.
 func (r *SQLiteRepository) SaveSongOffline(song RawSongInput) (*SongSummary, error) {
+	return r.saveSongWriteThrough(song)
+}
+
+// SaveExternalSong normalizes and persists an external Discover song payload into local SQLite.
+func (r *SQLiteRepository) SaveExternalSong(song RawSongInput) (*SongSummary, error) {
+	return r.saveSongWriteThrough(song)
+}
+
+func (r *SQLiteRepository) saveSongWriteThrough(song RawSongInput) (*SongSummary, error) {
 	title := strings.TrimSpace(chordpro.StripHTMLAndScripts(song.Title))
 	artist := strings.TrimSpace(chordpro.StripHTMLAndScripts(song.Artist))
 	body := strings.TrimSpace(chordpro.StripHTMLAndScripts(song.ChordproBody))
@@ -378,11 +387,11 @@ func (r *SQLiteRepository) SaveSongOffline(song RawSongInput) (*SongSummary, err
 	}
 	tempoLabel := normalizeTempoLabel(song.TempoLabel, bpm)
 	capoFret := clampInt(song.CapoFret, 0, 12)
-	strumming := strings.TrimSpace(song.StrummingPattern)
+	strumming := strings.TrimSpace(chordpro.StripHTMLAndScripts(song.StrummingPattern))
 	if strumming == "" {
 		strumming = "D  D U  U D U"
 	}
-	origKey := strings.TrimSpace(song.OriginalKey)
+	origKey := strings.TrimSpace(chordpro.StripHTMLAndScripts(song.OriginalKey))
 	if origKey == "" {
 		origKey = "C"
 	}

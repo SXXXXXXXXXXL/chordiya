@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	he-ketiyama/backend/local v0.0.0
+	he-ketiyama/backend/proxy v0.0.0
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -16,4 +17,7 @@ require (
 	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace he-ketiyama/backend/local => ../../backend/local
+replace (
+	he-ketiyama/backend/local => ../../backend/local
+	he-ketiyama/backend/proxy => ../../backend/proxy
+)

@@ -19,11 +19,13 @@ class SongPlayerScreen extends StatefulWidget {
     required this.songId,
     required this.repository,
     this.audioEngine,
+    this.initialEasyMode,
   });
 
   final String songId;
   final LocalSongRepository repository;
   final ChordAudioEngine? audioEngine;
+  final bool? initialEasyMode;
 
   @override
   State<SongPlayerScreen> createState() => _SongPlayerScreenState();
@@ -52,7 +54,12 @@ class _SongPlayerScreenState extends State<SongPlayerScreen>
     super.initState();
     _ownsAudioEngine = widget.audioEngine == null;
     _audioEngine = widget.audioEngine ?? LocalChordAudioEngine();
-    _easyMode = widget.repository.getEasyMode();
+    if (widget.initialEasyMode != null) {
+      _easyMode = widget.initialEasyMode!;
+      widget.repository.setEasyMode(_easyMode);
+    } else {
+      _easyMode = widget.repository.getEasyMode();
+    }
     _lyricFontSize = _snapToFontStep(
       WarmPaperTokens.lyricBodySize * widget.repository.getFontScale(),
     );

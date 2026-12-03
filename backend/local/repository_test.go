@@ -827,3 +827,171 @@ func TestEnrichedChordTransitionAndSub5msLatency(t *testing.T) {
 		t.Errorf("GetChordTransition took %v, exceeds 5ms budget", elapsed)
 	}
 }
+
+func TestSaveExternalSongIdempotencyFTS5AndChordIndexing(t *testing.T) {
+	repo := openTestRepo(t)
+
+	// 1. Reject payload whose body becomes empty after stripping XSS/HTML blocks.
+	if _, err := repo.SaveExternalSong(RawSongInput{
+		ExternalID:   "src_xss_only",
+		Title:        "Bad",
+		Artist:       "Bot",
+		ChordproBody: `<iframe src="x">bad</iframe>&lt;script&gt;alert(1)&lt;/script&gt;`,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for script-only body, got %v", err)
+	}
+
+	// 2. First save of an external song using Em7 and F (which maps to FMaj7 in Easy Mode).
+	first, err := repo.SaveExternalSong(RawSongInput{
+		ExternalID:       "src_niki_oceans_01",
+		Title:            "Oceans &amp; Engines",
+		Artist:           "NIKI<svg onload=alert(1)></svg>",
+		Bpm:              76,
+		TempoLabel:       "Slow",
+		CapoFret:         0,
+		StrummingPattern: "D  D U  U D U",
+		OriginalKey:      "C",
+		ChordproBody:     "<!-- ad -->{start_of_verse: Verse 1}\n[C]Saturday [Em7]sunset [F]glow\n{end_of_verse}",
+	})
+	if err != nil {
+		t.Fatalf("first SaveExternalSong failed: %v", err)
+	}
+	if first.ID != "src-niki-oceans-01" {
+		t.Errorf("expected slug id src-niki-oceans-01, got %q", first.ID)
+	}
+	if first.Title != "Oceans & Engines" || first.Artist != "NIKI" {
+		t.Errorf("expected sanitized metadata, got title=%q artist=%q", first.Title, first.Artist)
+	}
+	if first.IsCurated {
+		t.Errorf("expected external song isCurated=false")
+	}
+
+	// Mark favorite and adjust scroll speed; upsert must preserve user state.
+	fav, err := repo.ToggleFavorite(first.ID)
+	if err != nil || !fav {
+		t.Fatalf("ToggleFavorite failed: %v (fav=%v)", err, fav)
+	}
+	if err := repo.UpdateScrollSpeed(first.ID, 1.15); err != nil {
+		t.Fatalf("UpdateScrollSpeed failed: %v", err)
+	}
+
+	// Verify FTS5 search (< 5ms) finds the newly saved song.
+	if _, err := repo.ListSongs("all", "", "Oceans"); err != nil {
+		t.Fatalf("warmup search failed: %v", err)
+	}
+	startFTS := time.Now()
+	hits, err := repo.ListSongs("saved", "", "Oceans")
+	elapsedFTS := time.Since(startFTS)
+	if err != nil {
+		t.Fatalf("FTS5 search failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].ID != first.ID {
+		t.Fatalf("expected 1 FTS5 hit for Oceans, got %+v", hits)
+	}
+	if elapsedFTS >= 5*time.Millisecond {
+		t.Errorf("FTS5 search after SaveExternalSong took %v, exceeds 5ms budget", elapsedFTS)
+	}
+
+	// Verify chord usage indexing includes Em7 -> src-niki-oceans-01.
+	em7Chords, err := repo.ListChords("in_my_songs", "Em7")
+	if err != nil {
+		t.Fatalf("ListChords(in_my_songs, Em7) failed: %v", err)
+	}
+	foundEm7 := false
+	for _, cv := range em7Chords {
+		if cv.Symbol == "Em7" {
+			for _, id := range cv.UsedInSongIds {
+				if id == first.ID {
+					foundEm7 = true
+				}
+			}
+		}
+	}
+	if !foundEm7 {
+		t.Errorf("expected Em7 in_my_songs to reference %s, got %+v", first.ID, em7Chords)
+	}
+
+	// 3. Upsert same ExternalID with updated title, BPM, and chords (remove Em7, add Dsus4).
+	second, err := repo.SaveExternalSong(RawSongInput{
+		ExternalID:       "src_niki_oceans_01",
+		Title:            "Oceans & Engines (Acoustic)",
+		Artist:           "NIKI",
+		Bpm:              88,
+		TempoLabel:       "Medium-Slow",
+		CapoFret:         2,
+		StrummingPattern: "D  D  D  U",
+		OriginalKey:      "G",
+		ChordproBody:     "{start_of_verse: Verse 1}\n[G]Saturday [Dsus4]sunset [D]glow\n{end_of_verse}",
+	})
+	if err != nil {
+		t.Fatalf("second SaveExternalSong failed: %v", err)
+	}
+	if second.ID != first.ID {
+		t.Errorf("expected same ID on upsert: got %q, want %q", second.ID, first.ID)
+	}
+	if second.Title != "Oceans & Engines (Acoustic)" || second.Bpm != 88 || second.TempoLabel != "Medium-Slow" || second.CapoFret != 2 {
+		t.Errorf("expected updated metadata on upsert, got %+v", second)
+	}
+	if !second.IsFavorite || second.LastScrollSpeed != 1.15 {
+		t.Errorf("expected upsert to preserve isFavorite=true and lastScrollSpeed=1.15, got fav=%v speed=%v", second.IsFavorite, second.LastScrollSpeed)
+	}
+	if !reflect.DeepEqual(second.UniqueChords, []string{"G", "Dsus4", "D"}) {
+		t.Errorf("expected updated unique chords [G Dsus4 D], got %v", second.UniqueChords)
+	}
+
+	// Verify no duplicate row was created (9 starter + 1 external = 10 total).
+	allSongs, err := repo.ListSongs("all", "", "")
+	if err != nil {
+		t.Fatalf("ListSongs(all) failed: %v", err)
+	}
+	if len(allSongs) != 10 {
+		t.Errorf("expected exactly 10 songs after idempotent upsert, got %d", len(allSongs))
+	}
+
+	// Verify FTS5 update trigger indexed the new title.
+	acousticHits, err := repo.ListSongs("all", "", "Acoustic")
+	if err != nil {
+		t.Fatalf("ListSongs(Acoustic) failed: %v", err)
+	}
+	foundUpdated := false
+	for _, s := range acousticHits {
+		if s.ID == first.ID {
+			foundUpdated = true
+		}
+	}
+	if !foundUpdated {
+		t.Errorf("expected FTS5 update trigger to index updated title for %s", first.ID)
+	}
+
+	// Verify chord usage index updated (Dsus4 added, Em7 no longer references song).
+	dsus4Chords, err := repo.ListChords("in_my_songs", "Dsus4")
+	if err != nil {
+		t.Fatalf("ListChords(in_my_songs, Dsus4) failed: %v", err)
+	}
+	foundDsus4 := false
+	for _, cv := range dsus4Chords {
+		if cv.Symbol == "Dsus4" {
+			for _, id := range cv.UsedInSongIds {
+				if id == first.ID {
+					foundDsus4 = true
+				}
+			}
+		}
+	}
+	if !foundDsus4 {
+		t.Errorf("expected Dsus4 in_my_songs to reference %s after upsert", first.ID)
+	}
+	em7After, err := repo.ListChords("in_my_songs", "Em7")
+	if err != nil {
+		t.Fatalf("ListChords(in_my_songs, Em7) after upsert failed: %v", err)
+	}
+	for _, cv := range em7After {
+		if cv.Symbol == "Em7" {
+			for _, id := range cv.UsedInSongIds {
+				if id == first.ID {
+					t.Errorf("expected Em7 to no longer reference %s after upsert", first.ID)
+				}
+			}
+		}
+	}
+}

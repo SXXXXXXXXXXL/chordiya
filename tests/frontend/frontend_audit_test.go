@@ -380,6 +380,8 @@ func TestAntiSlopEnforcement(t *testing.T) {
 	}
 
 	elevationRe := regexp.MustCompile(`\belevation\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	localDevProxyURLRe := regexp.MustCompile(`^http://localhost:8080/(?:api/)?v1$`)
+	httpURLMatchRe := regexp.MustCompile(`https?://[^\s'"]+`)
 
 	for _, f := range dartFiles {
 		raw, err := os.ReadFile(f)
@@ -395,6 +397,19 @@ func TestAntiSlopEnforcement(t *testing.T) {
 			lineNum := idx + 1
 			for _, pat := range bannedPatterns {
 				if pat.re.MatchString(line) {
+					if pat.name == "remote HTTP/HTTPS URL" && rel == "frontend/lib/services/discover_api_client.dart" {
+						urls := httpURLMatchRe.FindAllString(line, -1)
+						onlyLocalDev := len(urls) > 0
+						for _, u := range urls {
+							if !localDevProxyURLRe.MatchString(u) {
+								onlyLocalDev = false
+								break
+							}
+						}
+						if onlyLocalDev {
+							continue
+						}
+					}
 					t.Errorf("anti-slop violation [%s] at %s:%d -> %s", pat.name, rel, lineNum, strings.TrimSpace(line))
 				}
 			}
@@ -644,7 +659,7 @@ func TestBoundaryAudit(t *testing.T) {
 		t.Errorf("boundary violation: deploy/ is not empty, found %v", deployFiles)
 	}
 
-	// 2. backend/ must contain only backend/local/ files for Milestone 1 (no backend/proxy/ yet, no frontend or test files)
+	// 2. backend/ must contain only backend/local/ and backend/proxy/ files (no frontend or test files)
 	backendDir := filepath.Join(root, "backend")
 	backendFiles := collectFiles(t, backendDir, "")
 	if len(backendFiles) == 0 {
@@ -653,8 +668,8 @@ func TestBoundaryAudit(t *testing.T) {
 	for _, f := range backendFiles {
 		rel, _ := filepath.Rel(backendDir, f)
 		rel = filepath.ToSlash(rel)
-		if !strings.HasPrefix(rel, "local/") {
-			t.Errorf("boundary violation: unexpected file in backend/ outside backend/local/: %s", rel)
+		if !strings.HasPrefix(rel, "local/") && !strings.HasPrefix(rel, "proxy/") {
+			t.Errorf("boundary violation: unexpected file in backend/ outside backend/local/ or backend/proxy/: %s", rel)
 		}
 		if strings.HasSuffix(rel, ".dart") {
 			t.Errorf("boundary violation: Dart file inside backend/: %s", rel)

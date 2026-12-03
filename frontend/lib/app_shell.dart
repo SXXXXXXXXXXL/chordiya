@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'repositories/local_song_repository.dart';
 import 'screens/chords_library_screen.dart';
+import 'screens/discover_screen.dart';
 import 'screens/songbook_home_screen.dart';
+import 'services/discover_api_client.dart';
 import 'theme/warm_paper_theme.dart';
 
 /// Root mobile shell with flat 3-tab bottom navigation:
@@ -13,11 +15,13 @@ class AppShell extends StatefulWidget {
     required this.repository,
     required this.isDarkMode,
     required this.onToggleTheme,
+    this.discoverClient,
   });
 
   final LocalSongRepository repository;
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
+  final DiscoverApiClient? discoverClient;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -40,7 +44,12 @@ class _AppShellState extends State<AppShell> {
             isDarkMode: widget.isDarkMode,
             onToggleTheme: widget.onToggleTheme,
           ),
-          const _DiscoverPlaceholderTab(),
+          DiscoverScreen(
+            repository: widget.repository,
+            discoverClient: widget.discoverClient,
+            onSongSavedOffline: () => setState(() {}),
+            onNavigateToSongbook: () => setState(() => _currentIndex = 0),
+          ),
           ChordsLibraryScreen(repository: widget.repository),
         ],
       ),
@@ -139,62 +148,6 @@ class _BottomNavItem extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DiscoverPlaceholderTab extends StatelessWidget {
-  const _DiscoverPlaceholderTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final WarmPaperColors colors = WarmPaperTheme.of(context);
-
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: WarmPaperTokens.screenHorizontalPadding,
-          vertical: WarmPaperTokens.space20,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              'Discover',
-              style: WarmPaperTypography.screenTitle(colors),
-            ),
-            const SizedBox(height: WarmPaperTokens.space16),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(WarmPaperTokens.space20),
-              decoration: BoxDecoration(
-                color: colors.bgCard,
-                borderRadius: BorderRadius.circular(WarmPaperTokens.cardRadius),
-                border: Border.all(
-                  color: colors.borderHairline,
-                  width: WarmPaperTokens.borderWidth,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    'OFFLINE-READY SONG IMPORTER',
-                    style: WarmPaperTypography.sectionTag(colors),
-                  ),
-                  const SizedBox(height: WarmPaperTokens.space8),
-                  Text(
-                    'Clean proxy search and Quick Paste ChordPro import arrive in the next milestone. Your 9 starter songs remain available offline in Songbook.',
-                    style: WarmPaperTypography.meta(colors).copyWith(
-                      color: colors.textPrimary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
         ),
       ),
     );
