@@ -687,7 +687,7 @@ class _DiscoverFilterChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(WarmPaperTokens.pillRadius),
           child: Padding(
             padding: const EdgeInsets.symmetric(
-              horizontal: WarmPaperTokens.space16,
+              horizontal: WarmPaperTokens.space12,
               vertical: WarmPaperTokens.space12,
             ),
             child: Row(
@@ -699,13 +699,18 @@ class _DiscoverFilterChip extends StatelessWidget {
                     size: 16.0,
                     color: colors.bgPaper,
                   ),
-                  const SizedBox(width: WarmPaperTokens.space8),
+                  const SizedBox(width: WarmPaperTokens.space4),
                 ],
-                Text(
-                  label,
-                  style: WarmPaperTypography.meta(colors).copyWith(
-                    color: isActive ? colors.bgPaper : colors.textPrimary,
-                    fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: WarmPaperTypography.meta(colors).copyWith(
+                      fontSize: 12.0,
+                      color: isActive ? colors.bgPaper : colors.textPrimary,
+                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+                    ),
                   ),
                 ),
               ],

@@ -1,11 +1,14 @@
 package backend_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -762,5 +765,125 @@ func TestSaveExternalSongIdempotencyFTS5AndChordIndexing(t *testing.T) {
 	}
 	if !indexedFSharpM {
 		t.Errorf("expected F#m UsedInSongIds in ListChords('in_my_songs') to include %q", first.ID)
+	}
+}
+
+func TestDiscoverProxyHardeningEnvCORSAndStructuredLogNonLeakage(t *testing.T) {
+	// 1. Env config defaults & overrides
+	defaults := proxy.LoadEnvConfigFrom(func(string) string { return "" })
+	if defaults.Addr != ":8080" || defaults.CacheTTL != 300*time.Second || defaults.RateLimitRPM != 60 || len(defaults.AllowedOrigins) != 0 {
+		t.Errorf("unexpected env defaults: %+v", defaults)
+	}
+
+	custom := proxy.LoadEnvConfigFrom(func(k string) string {
+		switch k {
+		case "PORT":
+			return "9095"
+		case "CACHE_TTL_SECONDS":
+			return "120"
+		case "RATE_LIMIT_RPM":
+			return "90"
+		case "ALLOWED_ORIGINS":
+			return "https://app.heketiyama.local/, http://localhost:3000"
+		default:
+			return ""
+		}
+	})
+	if custom.Addr != ":9095" || custom.CacheTTL != 120*time.Second || custom.RateLimitRPM != 90 {
+		t.Errorf("unexpected custom env config: %+v", custom)
+	}
+	wantOrigins := []string{"https://app.heketiyama.local", "http://localhost:3000"}
+	if !reflect.DeepEqual(custom.AllowedOrigins, wantOrigins) {
+		t.Errorf("AllowedOrigins = %v, want %v", custom.AllowedOrigins, wantOrigins)
+	}
+
+	invalidPort := proxy.LoadEnvConfigFrom(func(k string) string {
+		if k == "PORT" {
+			return "not-a-port"
+		}
+		return ""
+	})
+	if invalidPort.Addr != ":8080" {
+		t.Errorf("invalid PORT fallback = %q, want :8080", invalidPort.Addr)
+	}
+
+	// 2. CORS allowlist, OPTIONS preflight, untrusted origin non-reflection, & structured JSON log non-leakage
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	srv := proxy.NewServer(custom.ServerConfig(nil, logger))
+
+	// Allowed origin GET
+	reqAllowed := httptest.NewRequest(http.MethodGet, "/api/v1/discover/search?q=SensitiveSearchTerm", nil)
+	reqAllowed.Header.Set("Origin", "https://app.heketiyama.local")
+	reqAllowed.Header.Set("Authorization", "Bearer audit-secret-token")
+	reqAllowed.Header.Set("Cookie", "session=audit-secret-cookie")
+	reqAllowed.Header.Set("X-API-Key", "audit-secret-apikey")
+	recAllowed := httptest.NewRecorder()
+	srv.ServeHTTP(recAllowed, reqAllowed)
+	if recAllowed.Code != http.StatusOK {
+		t.Fatalf("allowed search status = %d, want 200", recAllowed.Code)
+	}
+	if got := recAllowed.Header().Get("Access-Control-Allow-Origin"); got != "https://app.heketiyama.local" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want https://app.heketiyama.local", got)
+	}
+	if got := recAllowed.Header().Get("Vary"); got != "Origin" {
+		t.Errorf("Vary = %q, want Origin", got)
+	}
+
+	// Disallowed origin GET must NOT reflect untrusted Origin
+	reqEvil := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	reqEvil.Header.Set("Origin", "https://evil.untrusted.example")
+	recEvil := httptest.NewRecorder()
+	srv.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusOK {
+		t.Fatalf("disallowed GET status = %d, want 200", recEvil.Code)
+	}
+	if got := recEvil.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("untrusted origin reflected: %q", got)
+	}
+
+	// Preflight OPTIONS -> 204 No Content
+	reqPreflight := httptest.NewRequest(http.MethodOptions, "/api/v1/discover/search", nil)
+	reqPreflight.Header.Set("Origin", "http://localhost:3000")
+	recPreflight := httptest.NewRecorder()
+	srv.ServeHTTP(recPreflight, reqPreflight)
+	if recPreflight.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS preflight status = %d, want 204", recPreflight.Code)
+	}
+	if got := recPreflight.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("preflight Access-Control-Allow-Origin = %q, want http://localhost:3000", got)
+	}
+
+	// Structured JSON log non-leakage check
+	rawLogs := logBuf.String()
+	for _, secret := range []string{
+		"SensitiveSearchTerm",
+		"q=",
+		"audit-secret-token",
+		"audit-secret-cookie",
+		"audit-secret-apikey",
+		"Authorization",
+		"Cookie",
+		"X-API-Key",
+	} {
+		if strings.Contains(rawLogs, secret) {
+			t.Errorf("structured log leaked %q:\n%s", secret, rawLogs)
+		}
+	}
+
+	lines := strings.Split(strings.TrimSpace(rawLogs), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected >= 3 JSON log lines, got %d:\n%s", len(lines), rawLogs)
+	}
+	for i, line := range lines {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %d not valid JSON: %v (%s)", i, err, line)
+		}
+		for _, field := range []string{"method", "path", "status", "duration_ms", "cache", "rate_limited"} {
+			if _, ok := entry[field]; !ok {
+				t.Errorf("log line %d missing required field %q: %s", i, field, line)
+			}
+		}
 	}
 }

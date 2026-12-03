@@ -2,59 +2,32 @@ package main
 
 import (
 	"context"
-	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"he-ketiyama/backend/proxy"
 )
 
+const shutdownTimeout = 5 * time.Second
+
 func main() {
-	port := strings.TrimSpace(os.Getenv("PORT"))
-	if port == "" {
-		port = "8080"
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(logger); err != nil {
+		logger.Error("proxy exited with error", slog.String("error", err.Error()))
+		os.Exit(1)
 	}
-	addr := port
-	if !strings.HasPrefix(addr, ":") && !strings.Contains(addr, ":") {
-		addr = ":" + addr
-	}
+}
 
-	cacheTTL := 5 * time.Minute
-	if rawTTL := strings.TrimSpace(os.Getenv("CACHE_TTL_SECONDS")); rawTTL != "" {
-		if secs, err := strconv.Atoi(rawTTL); err == nil {
-			if secs <= 0 {
-				cacheTTL = -1
-			} else {
-				cacheTTL = time.Duration(secs) * time.Second
-			}
-		}
-	}
-
-	rateLimitRPM := 60
-	if rawRPM := strings.TrimSpace(os.Getenv("RATE_LIMIT_RPM")); rawRPM != "" {
-		if rpm, err := strconv.Atoi(rawRPM); err == nil {
-			if rpm <= 0 {
-				rateLimitRPM = -1
-			} else {
-				rateLimitRPM = rpm
-			}
-		}
-	}
-
-	srv := proxy.NewServer(proxy.Config{
-		Provider:     proxy.NewCuratedCatalogProvider(),
-		CacheTTL:     cacheTTL,
-		RateLimitRPM: rateLimitRPM,
-	})
+func run(logger *slog.Logger) error {
+	envCfg := proxy.LoadEnvConfig()
+	srv := proxy.NewServer(envCfg.ServerConfig(proxy.NewCuratedCatalogProvider(), logger))
 
 	httpServer := &http.Server{
-		Addr:              addr,
+		Addr:              envCfg.Addr,
 		Handler:           srv,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -65,17 +38,23 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go func() {
-		log.Printf("he-ketiyama-proxy listening on %s (cacheTTL=%s, rateLimitRPM=%d)", addr, cacheTTL, rateLimitRPM)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("proxy server error: %v", err)
-		}
-	}()
-
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		log.Printf("graceful shutdown error: %v", err)
+	cacheTTLSeconds := int64(0)
+	if envCfg.CacheTTL > 0 {
+		cacheTTLSeconds = int64(envCfg.CacheTTL.Seconds())
 	}
+	rateLimitRPM := 0
+	if envCfg.RateLimitRPM > 0 {
+		rateLimitRPM = envCfg.RateLimitRPM
+	}
+
+	logger.Info("proxy server starting",
+		slog.String("addr", envCfg.Addr),
+		slog.Bool("cache_enabled", envCfg.CacheTTL > 0),
+		slog.Int64("cache_ttl_seconds", cacheTTLSeconds),
+		slog.Bool("rate_limit_enabled", envCfg.RateLimitRPM > 0),
+		slog.Int("rate_limit_rpm", rateLimitRPM),
+		slog.Int("allowed_origins_count", len(envCfg.AllowedOrigins)),
+	)
+
+	return proxy.ServeWithGracefulShutdown(ctx, httpServer, shutdownTimeout, logger)
 }

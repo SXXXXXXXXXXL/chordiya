@@ -17,6 +17,9 @@ class BundledLocalSongRepository implements LocalSongRepository {
     _seedInitialData();
   }
 
+  /// Creates an unseeded in-memory repository for hydration from SQLite.
+  BundledLocalSongRepository.empty();
+
   final Map<String, _StoredSong> _songs = <String, _StoredSong>{};
   final Map<String, ChordVoicing> _chords = <String, ChordVoicing>{};
   bool _easyMode = true;
@@ -271,6 +274,46 @@ class BundledLocalSongRepository implements LocalSongRepository {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int nextMs = nowMs <= maxExisting ? maxExisting + 1 : nowMs;
     stored.summary = stored.summary.copyWith(lastPlayedAt: nextMs);
+  }
+
+  /// Returns true when [id] exists in the in-memory song store.
+  bool hasSong(String id) => _songs.containsKey(id);
+
+  /// Returns the current [SongSummary] for [id], or null if absent.
+  SongSummary? getSongSummary(String id) => _songs[id]?.summary;
+
+  /// Returns the raw ChordPro body for [id], or null if absent.
+  String? getChordproBody(String id) => _songs[id]?.chordproBody;
+
+  /// Exports all stored songs with their ChordPro bodies in insertion order.
+  List<({SongSummary summary, String chordproBody})> exportSongsSnapshot() {
+    return _songs.values
+        .map(
+          (_StoredSong s) =>
+              (summary: s.summary, chordproBody: s.chordproBody),
+        )
+        .toList(growable: false);
+  }
+
+  /// Exports all stored chord voicings in insertion order.
+  List<ChordVoicing> exportChordsSnapshot() {
+    return _chords.values.toList(growable: false);
+  }
+
+  /// Hydrates a single song directly into the in-memory read mirror.
+  void hydrateSong({
+    required SongSummary summary,
+    required String chordproBody,
+  }) {
+    _songs[summary.id] = _StoredSong(
+      summary: summary,
+      chordproBody: chordproBody,
+    );
+  }
+
+  /// Hydrates a single chord voicing directly into the in-memory read mirror.
+  void hydrateChord(ChordVoicing chord) {
+    _chords[chord.symbol] = chord;
   }
 
   @override

@@ -652,11 +652,21 @@ func checkBalancedDelimiters(src string) error {
 func TestBoundaryAudit(t *testing.T) {
 	root := repoRoot(t)
 
-	// 1. deploy/ must remain completely untouched (empty)
+	// 1. deploy/ may hold Milestone 5 release packaging files, but NEVER .go, .dart, .env, *.jks, or *.keystore files.
 	deployDir := filepath.Join(root, "deploy")
-	deployFiles := collectFiles(t, deployDir, "")
-	if len(deployFiles) > 0 {
-		t.Errorf("boundary violation: deploy/ is not empty, found %v", deployFiles)
+	if _, err := os.Stat(deployDir); err == nil {
+		deployFiles := collectFiles(t, deployDir, "")
+		for _, f := range deployFiles {
+			rel, _ := filepath.Rel(deployDir, f)
+			rel = filepath.ToSlash(rel)
+			base := strings.ToLower(filepath.Base(f))
+			ext := strings.ToLower(filepath.Ext(f))
+			isForbiddenEnv := ext == ".env" || base == ".env" ||
+				(strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.template" && base != ".env.sample")
+			if ext == ".go" || ext == ".dart" || isForbiddenEnv || ext == ".jks" || ext == ".keystore" {
+				t.Errorf("boundary violation: forbidden file in deploy/: %s", rel)
+			}
+		}
 	}
 
 	// 2. backend/ must contain only backend/local/ and backend/proxy/ files (no frontend or test files)
@@ -950,6 +960,149 @@ func TestMilestone3ChordsLibraryAndLearnerScreen(t *testing.T) {
 	} {
 		if !strings.Contains(learnerCode, req) {
 			t.Errorf("chord_learner_screen.dart missing requirement %q", req)
+		}
+	}
+}
+
+func TestMilestone5SqliteAudioWakelockAndManifest(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+
+	readCleaned := func(relPath string) string {
+		t.Helper()
+		full := filepath.Join(libDir, filepath.FromSlash(relPath))
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("missing required Milestone 5 file frontend/lib/%s: %v", relPath, err)
+		}
+		return stripDartComments(string(raw))
+	}
+
+	// 1. SqliteLocalSongRepository contract, schema parity, and main/home wiring
+	sqliteCode := readCleaned("repositories/sqlite_local_song_repository.dart")
+	for _, req := range []string{
+		"class SqliteLocalSongRepository implements LocalSongRepository",
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA journal_mode = WAL;",
+		"CREATE VIRTUAL TABLE IF NOT EXISTS songs_fts USING fts5",
+		"songs_ai",
+		"songs_ad",
+		"songs_au",
+		"CREATE TABLE IF NOT EXISTS chords",
+		"CREATE TABLE IF NOT EXISTS app_preferences",
+		"static Future<SqliteLocalSongRepository> open(",
+		"Future<void> flush()",
+		"Future<void> close()",
+		"searchSongsFts(",
+		"songs_fts MATCH ?",
+		"markSongPlayed(",
+	} {
+		if !strings.Contains(sqliteCode, req) {
+			t.Errorf("sqlite_local_song_repository.dart missing Milestone 5 requirement %q", req)
+		}
+	}
+
+	mainCode := readCleaned("main.dart")
+	for _, req := range []string{
+		"WidgetsFlutterBinding.ensureInitialized()",
+		"SqliteLocalSongRepository.open()",
+		"BundledLocalSongRepository()",
+	} {
+		if !strings.Contains(mainCode, req) {
+			t.Errorf("main.dart missing Milestone 5 SQLite boot wiring %q", req)
+		}
+	}
+
+	homeCode := readCleaned("screens/songbook_home_screen.dart")
+	if !strings.Contains(homeCode, "SqliteLocalSongRepository") || !strings.Contains(homeCode, "markSongPlayed(") {
+		t.Errorf("songbook_home_screen.dart must persist last_played_at via markSongPlayed for both repositories")
+	}
+
+	// 2. AndroidManifest.xml label HE KETIYAMA
+	manifestPath := filepath.Join(fe, "android", "app", "src", "main", "AndroidManifest.xml")
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read AndroidManifest.xml: %v", err)
+	}
+	if !strings.Contains(string(manifestBytes), `android:label="HE KETIYAMA"`) {
+		t.Errorf("AndroidManifest.xml missing android:label=\"HE KETIYAMA\"")
+	}
+
+	// 3. ScreenWakelock service + SongPlayerScreen & ChordLearnerScreen integration
+	wakelockCode := readCleaned("services/screen_wakelock.dart")
+	for _, req := range []string{
+		"package:wakelock_plus/wakelock_plus.dart",
+		"class ScreenWakelock",
+		"static Future<void> enable()",
+		"static Future<void> disable()",
+		"MissingPluginException",
+		"PlatformException",
+	} {
+		if !strings.Contains(wakelockCode, req) {
+			t.Errorf("screen_wakelock.dart missing requirement %q", req)
+		}
+	}
+
+	playerCode := readCleaned("screens/song_player_screen.dart")
+	if !strings.Contains(playerCode, "ScreenWakelock.enable()") || !strings.Contains(playerCode, "ScreenWakelock.disable()") {
+		t.Errorf("song_player_screen.dart missing ScreenWakelock.enable()/disable() integration")
+	}
+
+	learnerCode := readCleaned("screens/chord_learner_screen.dart")
+	if !strings.Contains(learnerCode, "ScreenWakelock.enable()") || !strings.Contains(learnerCode, "ScreenWakelock.disable()") {
+		t.Errorf("chord_learner_screen.dart missing ScreenWakelock.enable()/disable() integration")
+	}
+	if !strings.Contains(learnerCode, "playMetronomeTick(") {
+		t.Errorf("chord_learner_screen.dart missing playMetronomeTick integration")
+	}
+
+	// 4. Karplus-Strong AcousticWavSynth + LocalChordAudioEngine integration
+	synthCode := readCleaned("audio/acoustic_wav_synth.dart")
+	for _, req := range []string{
+		"class AcousticWavSynth",
+		"sampleRate = 22050",
+		"synthesizePluckWav",
+		"synthesizeStrumWav",
+		"synthesizeMetronomeTickWav",
+		"encodePcm16MonoWav",
+	} {
+		if !strings.Contains(synthCode, req) {
+			t.Errorf("acoustic_wav_synth.dart missing requirement %q", req)
+		}
+	}
+
+	audioCode := readCleaned("audio/chord_audio_engine.dart")
+	for _, req := range []string{
+		"AudioBytePlayer",
+		"AudioPlayersBytePlayer",
+		"BytesSource",
+		"AcousticWavSynth",
+		"synthesizeStrumWav",
+		"synthesizePluckWav",
+		"synthesizeMetronomeTickWav",
+		"playMetronomeTick",
+		"MissingPluginException",
+		"PlatformException",
+	} {
+		if !strings.Contains(audioCode, req) {
+			t.Errorf("chord_audio_engine.dart missing Milestone 5 audio requirement %q", req)
+		}
+	}
+
+	// 5. pubspec.yaml Milestone 5 dependencies and zero forbidden packages
+	pubspecBytes, err := os.ReadFile(filepath.Join(fe, "pubspec.yaml"))
+	if err != nil {
+		t.Fatalf("read frontend/pubspec.yaml: %v", err)
+	}
+	pubspec := string(pubspecBytes)
+	for _, dep := range []string{"sqflite:", "path_provider:", "path:", "audioplayers:", "wakelock_plus:"} {
+		if !strings.Contains(pubspec, dep) {
+			t.Errorf("frontend/pubspec.yaml missing Milestone 5 dependency %q", dep)
+		}
+	}
+	for _, forbiddenDep := range []string{"http:", "dio:", "webview_flutter", "google_fonts", "firebase_analytics", "google_mobile_ads"} {
+		if strings.Contains(pubspec, forbiddenDep) {
+			t.Errorf("frontend/pubspec.yaml contains forbidden dependency %q", forbiddenDep)
 		}
 	}
 }

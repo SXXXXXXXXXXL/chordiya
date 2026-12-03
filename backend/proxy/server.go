@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -27,15 +29,21 @@ type Config struct {
 	CacheTTL        time.Duration
 	RateLimitRPM    int
 	RateLimitWindow time.Duration
+	AllowedOrigins  []string
+	Logger          *slog.Logger
 	Now             func() time.Time
 }
 
 // Server exposes the clean JSON Discover proxy HTTP API.
 type Server struct {
-	provider UpstreamProvider
-	cache    *TTLCache
-	limiter  *RateLimiter
-	handler  http.Handler
+	provider        UpstreamProvider
+	cache           *TTLCache
+	limiter         *RateLimiter
+	allowAllOrigins bool
+	allowedOrigins  map[string]string
+	logger          *slog.Logger
+	nowFn           func() time.Time
+	handler         http.Handler
 }
 
 // NewServer constructs a configured Discover proxy server with all primary (/api/v1) and alias (/v1) routes.
@@ -48,6 +56,11 @@ func NewServer(cfg Config) *Server {
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 
 	cacheTTL := cfg.CacheTTL
@@ -72,10 +85,16 @@ func NewServer(cfg Config) *Server {
 		limiter = NewRateLimiter(rpm, window, nowFn)
 	}
 
+	allowAllOrigins, allowedOrigins := buildOriginAllowlist(cfg.AllowedOrigins)
+
 	s := &Server{
-		provider: provider,
-		cache:    cache,
-		limiter:  limiter,
+		provider:        provider,
+		cache:           cache,
+		limiter:         limiter,
+		allowAllOrigins: allowAllOrigins,
+		allowedOrigins:  allowedOrigins,
+		logger:          logger,
+		nowFn:           nowFn,
 	}
 
 	mux := http.NewServeMux()
@@ -105,31 +124,145 @@ func (s *Server) Cache() *TTLCache {
 	return s.cache
 }
 
+type statusResponseWriter struct {
+	http.ResponseWriter
+	statusCode  int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.statusCode = code
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func buildOriginAllowlist(origins []string) (bool, map[string]string) {
+	allowlist := make(map[string]string, len(origins))
+	for _, raw := range origins {
+		for _, part := range strings.Split(raw, ",") {
+			norm := normalizeOrigin(part)
+			if norm == "" {
+				continue
+			}
+			if norm == "*" {
+				return true, nil
+			}
+			allowlist[strings.ToLower(norm)] = norm
+		}
+	}
+	return false, allowlist
+}
+
+func (s *Server) applyCORSHeaders(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Origin")
+
+	if s.allowAllOrigins {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+		return
+	}
+
+	origin := normalizeOrigin(r.Header.Get("Origin"))
+	if origin == "" {
+		return
+	}
+	canonical, allowed := s.allowedOrigins[strings.ToLower(origin)]
+	if !allowed {
+		return
+	}
+
+	w.Header().Set("Access-Control-Allow-Origin", canonical)
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
+}
+
+func safeLogPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return "/"
+	}
+	path := r.URL.Path
+	if idx := strings.IndexByte(path, '?'); idx >= 0 {
+		path = path[:idx]
+	}
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		start := s.nowFn()
+		srw := &statusResponseWriter{
+			ResponseWriter: w,
+			statusCode:     http.StatusOK,
+		}
+		rateLimited := false
+
+		defer func() {
+			durationMs := s.nowFn().Sub(start).Milliseconds()
+			if durationMs < 0 {
+				durationMs = 0
+			}
+			cacheStatus := "bypass"
+			switch strings.ToUpper(srw.Header().Get("X-Cache")) {
+			case "HIT":
+				cacheStatus = "hit"
+			case "MISS":
+				cacheStatus = "miss"
+			}
+			s.logger.Info("http_request",
+				slog.String("method", r.Method),
+				slog.String("path", safeLogPath(r)),
+				slog.Int("status", srw.statusCode),
+				slog.Int64("duration_ms", durationMs),
+				slog.String("cache", cacheStatus),
+				slog.Bool("rate_limited", rateLimited),
+			)
+		}()
 
 		defer func() {
 			if rec := recover(); rec != nil {
-				writeError(w, http.StatusInternalServerError, ErrCodeUpstreamUnavailable, "internal server error")
+				writeError(srw, http.StatusInternalServerError, ErrCodeUpstreamUnavailable, "internal server error")
 			}
 		}()
+
+		srw.Header().Set("X-Content-Type-Options", "nosniff")
+		s.applyCORSHeaders(srw, r)
+
+		if r.Method == http.MethodOptions {
+			srw.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		srw.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 		if s.limiter != nil {
 			ip := ExtractClientIP(r)
 			if allowed, retryAfter := s.limiter.Allow(ip); !allowed {
+				rateLimited = true
 				secs := int(math.Ceil(retryAfter.Seconds()))
 				if secs < 1 {
 					secs = 1
 				}
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
-				writeError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many requests; please wait a moment and try again")
+				srw.Header().Set("Retry-After", strconv.Itoa(secs))
+				writeError(srw, http.StatusTooManyRequests, ErrCodeRateLimited, "too many requests; please wait a moment and try again")
 				return
 			}
 		}
 
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(srw, r)
 	})
 }
 

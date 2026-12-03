@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/models.dart';
 import '../repositories/bundled_local_song_repository.dart';
 import '../repositories/local_song_repository.dart';
+import '../repositories/sqlite_local_song_repository.dart';
 import '../theme/warm_paper_theme.dart';
 import '../widgets/continue_playing_card.dart';
 import '../widgets/filter_pill_row.dart';
@@ -73,6 +74,8 @@ class _SongbookHomeScreenState extends State<SongbookHomeScreen> {
   void _openSong(SongSummary song) {
     final LocalSongRepository repo = widget.repository;
     if (repo is BundledLocalSongRepository) {
+      repo.markSongPlayed(song.id);
+    } else if (repo is SqliteLocalSongRepository) {
       repo.markSongPlayed(song.id);
     }
     Navigator.of(context)

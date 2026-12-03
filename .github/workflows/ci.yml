@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Secrets Hygiene, Go Suites & Flutter Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Secrets hygiene check
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked_secrets=$(git ls-files | grep -iE '(^|/)\.env($|\.)|\.(jks|keystore)$' | grep -viE '(^|/)\.env\.(example|template|sample)$' || true)
+          if [ -n "$tracked_secrets" ]; then
+            echo "::error::Tracked secret or keystore files detected:"
+            echo "$tracked_secrets"
+            exit 1
+          fi
+          echo "Secrets hygiene check passed: no .env or keystore files are tracked."
+
+      - name: Setup Go 1.27
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Run Go test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          go -C backend/local test -count=1 ./...
+          go -C backend/proxy test -count=1 ./...
+          go -C tests/backend test -count=1 ./...
+          go -C tests/frontend test -count=1 ./...
+
+      - name: Setup Flutter 3.50.1 (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+
+      - name: Flutter pub get & analyze (frontend)
+        working-directory: frontend
+        run: |
+          flutter pub get
+          flutter analyze
+
+      - name: Flutter pub get & test (tests/frontend_widgets)
+        working-directory: tests/frontend_widgets
+        run: |
+          flutter pub get
+          flutter test

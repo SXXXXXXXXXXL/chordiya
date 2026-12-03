@@ -3,10 +3,17 @@ import 'package:material_ui/material_ui.dart';
 import 'app_shell.dart';
 import 'repositories/bundled_local_song_repository.dart';
 import 'repositories/local_song_repository.dart';
+import 'repositories/sqlite_local_song_repository.dart';
 import 'theme/warm_paper_theme.dart';
 
-void main() {
-  final LocalSongRepository repository = BundledLocalSongRepository();
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  LocalSongRepository repository;
+  try {
+    repository = await SqliteLocalSongRepository.open();
+  } catch (_) {
+    repository = BundledLocalSongRepository();
+  }
   runApp(HeKetiyamaApp(repository: repository));
 }
 

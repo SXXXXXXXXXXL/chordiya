@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio/chord_audio_engine.dart';
 import '../models/models.dart';
 import '../repositories/local_song_repository.dart';
+import '../services/screen_wakelock.dart';
 import '../theme/warm_paper_theme.dart';
 import '../widgets/guitar_fretboard.dart';
 import 'song_player_screen.dart';
@@ -76,6 +77,7 @@ class _ChordLearnerScreenState extends State<ChordLearnerScreen> {
   @override
   void dispose() {
     _stopMetronome();
+    unawaited(ScreenWakelock.disable());
     if (_ownsAudioEngine) {
       _audioEngine.dispose();
     }
@@ -139,7 +141,9 @@ class _ChordLearnerScreenState extends State<ChordLearnerScreen> {
     final Duration interval = Duration(
       milliseconds: (60000 / _metronomeBpm).round(),
     );
+    unawaited(ScreenWakelock.enable());
     unawaited(HapticFeedback.selectionClick());
+    unawaited(_audioEngine.playMetronomeTick(accented: true));
     setState(() {
       _metronomeRunning = true;
       _beatCount = 0;
@@ -148,9 +152,12 @@ class _ChordLearnerScreenState extends State<ChordLearnerScreen> {
       if (!mounted) {
         return;
       }
+      final int nextBeat = (_beatCount + 1) % 8;
+      final bool isDownbeat = (nextBeat % 4) == 0;
       unawaited(HapticFeedback.selectionClick());
+      unawaited(_audioEngine.playMetronomeTick(accented: isDownbeat));
       setState(() {
-        _beatCount = (_beatCount + 1) % 8;
+        _beatCount = nextBeat;
       });
     });
   }
@@ -158,6 +165,7 @@ class _ChordLearnerScreenState extends State<ChordLearnerScreen> {
   void _stopMetronome() {
     _metronomeTimer?.cancel();
     _metronomeTimer = null;
+    unawaited(ScreenWakelock.disable());
     if (mounted && _metronomeRunning) {
       setState(() {
         _metronomeRunning = false;

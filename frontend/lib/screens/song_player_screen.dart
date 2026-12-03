@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../audio/chord_audio_engine.dart';
 import '../models/models.dart';
 import '../repositories/local_song_repository.dart';
+import '../services/screen_wakelock.dart';
 import '../theme/warm_paper_theme.dart';
 import '../widgets/guitar_fretboard.dart';
 import '../widgets/tap_a_chord_sheet.dart';
@@ -75,6 +77,7 @@ class _SongPlayerScreenState extends State<SongPlayerScreen>
 
   @override
   void dispose() {
+    unawaited(ScreenWakelock.disable());
     _autoScrollTicker.dispose();
     _scrollController.dispose();
     if (_ownsAudioEngine) {
@@ -138,6 +141,7 @@ class _SongPlayerScreenState extends State<SongPlayerScreen>
       return;
     }
     _lastTickElapsed = null;
+    unawaited(ScreenWakelock.enable());
     setState(() {
       _isAutoScrolling = true;
     });
@@ -154,6 +158,7 @@ class _SongPlayerScreenState extends State<SongPlayerScreen>
       _autoScrollTicker.stop();
     }
     _lastTickElapsed = null;
+    unawaited(ScreenWakelock.disable());
     if (mounted) {
       setState(() {
         _isAutoScrolling = false;

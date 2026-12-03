@@ -1,0 +1,23 @@
+name: he_ketiyama_widget_tests
+description: Runtime Flutter widget and audio integration tests for HE KETIYAMA.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  he_ketiyama:
+    path: ../../frontend
+  material_ui: ^1.12.0
+
+dev_dependencies:
+  flutter_lints: ^4.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
