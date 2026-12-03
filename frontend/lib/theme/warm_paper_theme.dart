@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Design spacing, radius, ergonomics, and typography constants for HE KETIYAMA.
 abstract final class WarmPaperTokens {
@@ -39,6 +39,13 @@ abstract final class WarmPaperTokens {
   static const double lyricBodyMaxSize = 26.0;
   static const double lyricBodyLineHeight = 30.0;
 
+  static const List<double> lyricFontScaleSteps = <double>[
+    16.0,
+    19.0,
+    22.0,
+    26.0,
+  ];
+
   static const double chordLabelSize = 17.0;
   static const double chordLabelLineHeight = 22.0;
 
@@ -59,6 +66,10 @@ abstract final class WarmPaperTokens {
   static const Color lightAccentSage = Color(0xFF4F775A);
   static const Color lightDockSurface = Color(0xFF1C1917);
   static const Color lightDockInk = Color(0xFFFAF7F2);
+  static const Color lightTerracottaTint = Color(0xFFFFEDE8);
+  static const Color lightTerracottaDeep = Color(0xFF822801);
+  static const Color lightSageTint = Color(0xFFE8EFE6);
+  static const Color lightSageDeep = Color(0xFF2D4F36);
 
   // Warm OLED Dark hex tokens
   static const Color darkBgPaper = Color(0xFF141210);
@@ -71,6 +82,10 @@ abstract final class WarmPaperTokens {
   static const Color darkAccentSage = Color(0xFF6FA07C);
   static const Color darkDockSurface = Color(0xFF26221E);
   static const Color darkDockInk = Color(0xFFF5EFE6);
+  static const Color darkTerracottaTint = Color(0xFF331D15);
+  static const Color darkTerracottaDeep = Color(0xFFFFCBB8);
+  static const Color darkSageTint = Color(0xFF1E2B22);
+  static const Color darkSageDeep = Color(0xFFAAD4B4);
 }
 
 /// Semantic color extension for Warm Paper Light and Warm OLED Dark palettes.
@@ -87,6 +102,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
     required this.accentSage,
     required this.dockSurface,
     required this.dockInk,
+    required this.terracottaTint,
+    required this.terracottaDeep,
+    required this.sageTint,
+    required this.sageDeep,
   });
 
   final Color bgPaper;
@@ -99,6 +118,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
   final Color accentSage;
   final Color dockSurface;
   final Color dockInk;
+  final Color terracottaTint;
+  final Color terracottaDeep;
+  final Color sageTint;
+  final Color sageDeep;
 
   static const WarmPaperColors light = WarmPaperColors(
     bgPaper: WarmPaperTokens.lightBgPaper,
@@ -111,6 +134,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
     accentSage: WarmPaperTokens.lightAccentSage,
     dockSurface: WarmPaperTokens.lightDockSurface,
     dockInk: WarmPaperTokens.lightDockInk,
+    terracottaTint: WarmPaperTokens.lightTerracottaTint,
+    terracottaDeep: WarmPaperTokens.lightTerracottaDeep,
+    sageTint: WarmPaperTokens.lightSageTint,
+    sageDeep: WarmPaperTokens.lightSageDeep,
   );
 
   static const WarmPaperColors dark = WarmPaperColors(
@@ -124,6 +151,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
     accentSage: WarmPaperTokens.darkAccentSage,
     dockSurface: WarmPaperTokens.darkDockSurface,
     dockInk: WarmPaperTokens.darkDockInk,
+    terracottaTint: WarmPaperTokens.darkTerracottaTint,
+    terracottaDeep: WarmPaperTokens.darkTerracottaDeep,
+    sageTint: WarmPaperTokens.darkSageTint,
+    sageDeep: WarmPaperTokens.darkSageDeep,
   );
 
   @override
@@ -138,6 +169,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
     Color? accentSage,
     Color? dockSurface,
     Color? dockInk,
+    Color? terracottaTint,
+    Color? terracottaDeep,
+    Color? sageTint,
+    Color? sageDeep,
   }) {
     return WarmPaperColors(
       bgPaper: bgPaper ?? this.bgPaper,
@@ -150,6 +185,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
       accentSage: accentSage ?? this.accentSage,
       dockSurface: dockSurface ?? this.dockSurface,
       dockInk: dockInk ?? this.dockInk,
+      terracottaTint: terracottaTint ?? this.terracottaTint,
+      terracottaDeep: terracottaDeep ?? this.terracottaDeep,
+      sageTint: sageTint ?? this.sageTint,
+      sageDeep: sageDeep ?? this.sageDeep,
     );
   }
 
@@ -169,6 +208,10 @@ class WarmPaperColors extends ThemeExtension<WarmPaperColors> {
       accentSage: Color.lerp(accentSage, other.accentSage, t) ?? accentSage,
       dockSurface: Color.lerp(dockSurface, other.dockSurface, t) ?? dockSurface,
       dockInk: Color.lerp(dockInk, other.dockInk, t) ?? dockInk,
+      terracottaTint: Color.lerp(terracottaTint, other.terracottaTint, t) ?? terracottaTint,
+      terracottaDeep: Color.lerp(terracottaDeep, other.terracottaDeep, t) ?? terracottaDeep,
+      sageTint: Color.lerp(sageTint, other.sageTint, t) ?? sageTint,
+      sageDeep: Color.lerp(sageDeep, other.sageDeep, t) ?? sageDeep,
     );
   }
 }

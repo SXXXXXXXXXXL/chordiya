@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -331,9 +333,8 @@ func (r *SQLiteRepository) GetSongDetail(id string, easyMode bool, transposeSemi
 		return nil, fmt.Errorf("get song detail: %w", err)
 	}
 
-	nowMs := time.Now().UnixMilli()
-	if _, err := r.db.Exec(`UPDATE songs SET last_played_at = ? WHERE id = ?`, nowMs, trimmedID); err != nil {
-		return nil, fmt.Errorf("update last_played_at: %w", err)
+	if err := r.MarkSongPlayed(trimmedID); err != nil {
+		return nil, err
 	}
 
 	parsed := chordpro.Parse(body, easyMode, semitones)
@@ -514,48 +515,14 @@ func (r *SQLiteRepository) ListChords(scope string, query string) ([]ChordVoicin
 	}
 
 	// Build usedInSongIds map from songs table.
-	usedByMap := make(map[string]map[string]bool)
-	songRows, err := r.db.Query(`SELECT id, unique_chords_json FROM songs`)
+	usedByMap, err := r.computeChordUsageMap(easyAltMap)
 	if err != nil {
-		return nil, fmt.Errorf("query song chords: %w", err)
-	}
-	defer songRows.Close()
-
-	addUsage := func(chordSym, songID string) {
-		if usedByMap[chordSym] == nil {
-			usedByMap[chordSym] = make(map[string]bool)
-		}
-		usedByMap[chordSym][songID] = true
-	}
-
-	for songRows.Next() {
-		var songID, chordsJSON string
-		if err := songRows.Scan(&songID, &chordsJSON); err != nil {
-			return nil, fmt.Errorf("scan song chords: %w", err)
-		}
-		var songChords []string
-		if err := json.Unmarshal([]byte(chordsJSON), &songChords); err != nil {
-			return nil, fmt.Errorf("unmarshal song chords for %s: %w", songID, err)
-		}
-		for _, sym := range songChords {
-			addUsage(sym, songID)
-			if alt, ok := easyAltMap[sym]; ok {
-				addUsage(alt, songID)
-			}
-		}
-	}
-	if err := songRows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate song chords: %w", err)
+		return nil, err
 	}
 
 	filtered := make([]ChordVoicing, 0, len(allChords))
 	for _, cv := range allChords {
-		if songSet := usedByMap[cv.Symbol]; len(songSet) > 0 {
-			ids := make([]string, 0, len(songSet))
-			for id := range songSet {
-				ids = append(ids, id)
-			}
-			sort.Strings(ids)
+		if ids, ok := usedByMap[cv.Symbol]; ok && len(ids) > 0 {
 			cv.UsedInSongIds = ids
 		} else {
 			cv.UsedInSongIds = make([]string, 0)
@@ -659,6 +626,124 @@ func (r *SQLiteRepository) ParseRawChordPro(title string, artist string, rawText
 	}, nil
 }
 
+// MarkSongPlayed monotonically updates last_played_at so GetLastPlayedSong stays deterministic within the same ms.
+func (r *SQLiteRepository) MarkSongPlayed(id string) error {
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return fmt.Errorf("%w: empty song id", ErrInvalidInput)
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin mark song played: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var maxPlayed sql.NullInt64
+	if err := tx.QueryRow(`SELECT MAX(last_played_at) FROM songs`).Scan(&maxPlayed); err != nil {
+		return fmt.Errorf("query max last_played_at: %w", err)
+	}
+
+	nowMs := time.Now().UnixMilli()
+	if maxPlayed.Valid && nowMs <= maxPlayed.Int64 {
+		nowMs = maxPlayed.Int64 + 1
+	}
+
+	res, err := tx.Exec(`UPDATE songs SET last_played_at = ? WHERE id = ?`, nowMs, trimmedID)
+	if err != nil {
+		return fmt.Errorf("update last_played_at: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check mark song played rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%w: song %q", ErrNotFound, trimmedID)
+	}
+	return tx.Commit()
+}
+
+// GetChordBySymbol fetches a chord voicing (exact or case-insensitive) with populated UsedInSongIds.
+func (r *SQLiteRepository) GetChordBySymbol(symbol string) (*ChordVoicing, error) {
+	trimmed := strings.TrimSpace(symbol)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: empty chord symbol", ErrInvalidInput)
+	}
+
+	cv, err := r.getChordBySymbol(trimmed)
+	if err != nil {
+		return nil, err
+	}
+
+	usageMap, err := r.computeChordUsageMap(nil)
+	if err != nil {
+		return nil, err
+	}
+	if ids, ok := usageMap[cv.Symbol]; ok && len(ids) > 0 {
+		cv.UsedInSongIds = ids
+	} else {
+		cv.UsedInSongIds = make([]string, 0)
+	}
+	return cv, nil
+}
+
+// comparisonPairs maps canonical chord symbols to their (standard, simplified) pair.
+var comparisonPairs = map[string][2]string{
+	"F":     {"F", "FMaj7"},
+	"FMaj7": {"F", "FMaj7"},
+	"Bm":    {"Bm", "Bm7"},
+	"Bm7":   {"Bm", "Bm7"},
+	"B":     {"B", "B7"},
+	"B7":    {"B", "B7"},
+	"F#m":   {"F#m", "F#m7"},
+	"F#m7":  {"F#m", "F#m7"},
+	"Fm":    {"Fm", "Fm7"},
+	"Fm7":   {"Fm", "Fm7"},
+}
+
+// GetChordComparisonPair returns bidirectional standard-vs-simplified chord pairs (or single chord when none exists).
+func (r *SQLiteRepository) GetChordComparisonPair(symbol string) (*ChordComparisonPair, error) {
+	requested, err := r.GetChordBySymbol(symbol)
+	if err != nil {
+		return nil, err
+	}
+
+	pair, hasPair := comparisonPairs[requested.Symbol]
+	if !hasPair {
+		return &ChordComparisonPair{
+			RequestedSymbol:   requested.Symbol,
+			Standard:          requested,
+			Simplified:        nil,
+			HasComparisonPair: false,
+		}, nil
+	}
+
+	stdChord := requested
+	if requested.Symbol != pair[0] {
+		stdChord, err = r.GetChordBySymbol(pair[0])
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	simpChord := requested
+	if requested.Symbol != pair[1] {
+		simpChord, err = r.GetChordBySymbol(pair[1])
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &ChordComparisonPair{
+		RequestedSymbol:   requested.Symbol,
+		Standard:          stdChord,
+		Simplified:        simpChord,
+		HasComparisonPair: true,
+	}, nil
+}
+
 // GetPreferences returns the local key-value app preferences from SQLite.
 func (r *SQLiteRepository) GetPreferences() (map[string]string, error) {
 	rows, err := r.db.Query(`SELECT key, value FROM app_preferences`)
@@ -678,6 +763,152 @@ func (r *SQLiteRepository) GetPreferences() (map[string]string, error) {
 	return prefs, rows.Err()
 }
 
+// SetPreference validates and upserts an app preference in SQLite.
+func (r *SQLiteRepository) SetPreference(key, value string) error {
+	cleanKey := strings.TrimSpace(key)
+	cleanVal := strings.TrimSpace(value)
+	if cleanKey == "" {
+		return fmt.Errorf("%w: empty preference key", ErrInvalidInput)
+	}
+
+	switch cleanKey {
+	case "easy_mode":
+		if cleanVal != "true" && cleanVal != "false" {
+			return fmt.Errorf("%w: easy_mode must be 'true' or 'false', got %q", ErrInvalidInput, value)
+		}
+	case "font_scale":
+		parsed, err := strconv.ParseFloat(cleanVal, 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0.5 || parsed > 2.0 {
+			return fmt.Errorf("%w: font_scale must be a finite float in [0.5, 2.0], got %q", ErrInvalidInput, value)
+		}
+	}
+
+	_, err := r.db.Exec(`
+		INSERT INTO app_preferences (key, value)
+		VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, cleanKey, cleanVal)
+	if err != nil {
+		return fmt.Errorf("set preference %q: %w", cleanKey, err)
+	}
+	return nil
+}
+
+// GetEasyMode returns the persisted easy_mode boolean preference (default true).
+func (r *SQLiteRepository) GetEasyMode() (bool, error) {
+	var val string
+	err := r.db.QueryRow(`SELECT value FROM app_preferences WHERE key = 'easy_mode'`).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get easy_mode: %w", err)
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(val))
+	if err != nil {
+		return true, nil
+	}
+	return parsed, nil
+}
+
+// SetEasyMode persists the easy_mode preference in SQLite.
+func (r *SQLiteRepository) SetEasyMode(enabled bool) error {
+	return r.SetPreference("easy_mode", strconv.FormatBool(enabled))
+}
+
+// GetFontScale returns the persisted font_scale preference (default 1.0).
+func (r *SQLiteRepository) GetFontScale() (float64, error) {
+	var val string
+	err := r.db.QueryRow(`SELECT value FROM app_preferences WHERE key = 'font_scale'`).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 1.0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("get font_scale: %w", err)
+	}
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		return 1.0, nil
+	}
+	return parsed, nil
+}
+
+// SetFontScale validates (0.5..2.0) and persists the font_scale preference in SQLite.
+func (r *SQLiteRepository) SetFontScale(scale float64) error {
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0.5 || scale > 2.0 {
+		return fmt.Errorf("%w: font_scale must be in [0.5, 2.0], got %v", ErrInvalidInput, scale)
+	}
+	return r.SetPreference("font_scale", strconv.FormatFloat(scale, 'f', -1, 64))
+}
+
+func (r *SQLiteRepository) computeChordUsageMap(easyAltMap map[string]string) (map[string][]string, error) {
+	if easyAltMap == nil {
+		easyAltMap = make(map[string]string)
+		altRows, err := r.db.Query(`SELECT symbol, easy_alternative FROM chords WHERE easy_alternative IS NOT NULL AND easy_alternative != ''`)
+		if err != nil {
+			return nil, fmt.Errorf("query easy alternatives: %w", err)
+		}
+		for altRows.Next() {
+			var sym, alt string
+			if err := altRows.Scan(&sym, &alt); err != nil {
+				_ = altRows.Close()
+				return nil, fmt.Errorf("scan easy alternative: %w", err)
+			}
+			easyAltMap[sym] = alt
+		}
+		if err := altRows.Err(); err != nil {
+			_ = altRows.Close()
+			return nil, fmt.Errorf("iterate easy alternatives: %w", err)
+		}
+		_ = altRows.Close()
+	}
+
+	usedSet := make(map[string]map[string]bool)
+	songRows, err := r.db.Query(`SELECT id, unique_chords_json FROM songs`)
+	if err != nil {
+		return nil, fmt.Errorf("query song chords: %w", err)
+	}
+	defer songRows.Close()
+
+	addUsage := func(chordSym, songID string) {
+		if usedSet[chordSym] == nil {
+			usedSet[chordSym] = make(map[string]bool)
+		}
+		usedSet[chordSym][songID] = true
+	}
+
+	for songRows.Next() {
+		var songID, chordsJSON string
+		if err := songRows.Scan(&songID, &chordsJSON); err != nil {
+			return nil, fmt.Errorf("scan song chords: %w", err)
+		}
+		var songChords []string
+		if err := json.Unmarshal([]byte(chordsJSON), &songChords); err != nil {
+			return nil, fmt.Errorf("unmarshal song chords for %s: %w", songID, err)
+		}
+		for _, sym := range songChords {
+			addUsage(sym, songID)
+			if alt, ok := easyAltMap[sym]; ok {
+				addUsage(alt, songID)
+			}
+		}
+	}
+	if err := songRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate song chords: %w", err)
+	}
+
+	result := make(map[string][]string, len(usedSet))
+	for sym, set := range usedSet {
+		ids := make([]string, 0, len(set))
+		for id := range set {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		result[sym] = ids
+	}
+	return result, nil
+}
+
 func (r *SQLiteRepository) getChordBySymbol(symbol string) (*ChordVoicing, error) {
 	row := r.db.QueryRow(`
 		SELECT symbol, display_name, is_barre, easy_alternative,
@@ -686,6 +917,16 @@ func (r *SQLiteRepository) getChordBySymbol(symbol string) (*ChordVoicing, error
 		WHERE symbol = ?
 	`, symbol)
 	cv, err := scanChordVoicing(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		row = r.db.QueryRow(`
+			SELECT symbol, display_name, is_barre, easy_alternative,
+			       frets_json, fingers_json, base_fret, beginner_tip
+			FROM chords
+			WHERE LOWER(symbol) = LOWER(?)
+			LIMIT 1
+		`, symbol)
+		cv, err = scanChordVoicing(row)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: chord %q", ErrNotFound, symbol)
 	}

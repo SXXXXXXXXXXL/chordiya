@@ -19,6 +19,8 @@ class BundledLocalSongRepository implements LocalSongRepository {
 
   final Map<String, _StoredSong> _songs = <String, _StoredSong>{};
   final Map<String, ChordVoicing> _chords = <String, ChordVoicing>{};
+  bool _easyMode = true;
+  double _fontScale = 1.0;
 
   static const Map<String, String> _easySubstitutions = <String, String>{
     'F': 'FMaj7',
@@ -26,6 +28,14 @@ class BundledLocalSongRepository implements LocalSongRepository {
     'B': 'B7',
     'F#m': 'F#m7',
     'Fm': 'Fm7',
+  };
+
+  static const Map<String, String> _standardBySimplified = <String, String>{
+    'FMaj7': 'F',
+    'Bm7': 'Bm',
+    'B7': 'B',
+    'F#m7': 'F#m',
+    'Fm7': 'Fm',
   };
 
   static const List<String> _chromaticScale = <String>[
@@ -62,6 +72,25 @@ class BundledLocalSongRepository implements LocalSongRepository {
     'Bb': 10,
     'B': 11,
   };
+
+  @override
+  bool getEasyMode() => _easyMode;
+
+  @override
+  void setEasyMode(bool enabled) {
+    _easyMode = enabled;
+  }
+
+  @override
+  double getFontScale() => _fontScale;
+
+  @override
+  void setFontScale(double scale) {
+    if (!scale.isFinite) {
+      return;
+    }
+    _fontScale = scale.clamp(0.5, 2.0);
+  }
 
   @override
   List<SongSummary> listSongs({
@@ -132,6 +161,8 @@ class BundledLocalSongRepository implements LocalSongRepository {
     if (stored == null) {
       throw ArgumentError.value(id, 'id', 'Song not found in local library');
     }
+    markSongPlayed(id);
+
     final SongSummary summary = stored.summary;
     final _ParsedChordPro parsed = _parseChordProBody(
       stored.chordproBody,
@@ -211,14 +242,81 @@ class BundledLocalSongRepository implements LocalSongRepository {
     stored.summary = stored.summary.copyWith(lastScrollSpeed: clamped);
   }
 
-  /// Updates the last-played timestamp locally when opening a song.
+  /// Updates the last-played timestamp monotonically when opening a song.
   void markSongPlayed(String id) {
     final _StoredSong? stored = _songs[id];
     if (stored == null) {
       return;
     }
-    stored.summary = stored.summary.copyWith(
-      lastPlayedAt: DateTime.now().millisecondsSinceEpoch,
+    int maxExisting = 0;
+    for (final _StoredSong entry in _songs.values) {
+      final int? ts = entry.summary.lastPlayedAt;
+      if (ts != null && ts > maxExisting) {
+        maxExisting = ts;
+      }
+    }
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final int nextMs = nowMs <= maxExisting ? maxExisting + 1 : nowMs;
+    stored.summary = stored.summary.copyWith(lastPlayedAt: nextMs);
+  }
+
+  @override
+  ChordVoicing? getChordBySymbol(String symbol) {
+    final String trimmed = symbol.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final ChordVoicing? exact = _chords[trimmed];
+    if (exact != null) {
+      return _withComputedSongUsage(exact);
+    }
+    final String lower = trimmed.toLowerCase();
+    for (final MapEntry<String, ChordVoicing> entry in _chords.entries) {
+      if (entry.key.toLowerCase() == lower) {
+        return _withComputedSongUsage(entry.value);
+      }
+    }
+    return null;
+  }
+
+  @override
+  ChordComparisonPair getChordComparisonPair(String symbol) {
+    final ChordVoicing? requested = getChordBySymbol(symbol);
+    if (requested == null) {
+      return ChordComparisonPair(
+        requestedSymbol: symbol.trim(),
+        hasComparisonPair: false,
+      );
+    }
+
+    final String canonicalSymbol = requested.symbol;
+    final String? simplifiedTarget = _easySubstitutions[canonicalSymbol];
+    if (simplifiedTarget != null) {
+      final ChordVoicing? simplifiedVoicing = getChordBySymbol(simplifiedTarget);
+      return ChordComparisonPair(
+        requestedSymbol: canonicalSymbol,
+        hasComparisonPair: simplifiedVoicing != null,
+        standard: requested,
+        simplified: simplifiedVoicing,
+      );
+    }
+
+    final String? standardTarget = _standardBySimplified[canonicalSymbol];
+    if (standardTarget != null) {
+      final ChordVoicing? standardVoicing = getChordBySymbol(standardTarget);
+      return ChordComparisonPair(
+        requestedSymbol: canonicalSymbol,
+        hasComparisonPair: standardVoicing != null,
+        standard: standardVoicing,
+        simplified: requested,
+      );
+    }
+
+    return ChordComparisonPair(
+      requestedSymbol: canonicalSymbol,
+      hasComparisonPair: false,
+      standard: requested.isBarre ? requested : null,
+      simplified: requested.isBarre ? null : requested,
     );
   }
 
@@ -272,8 +370,8 @@ class BundledLocalSongRepository implements LocalSongRepository {
 
   @override
   ChordTransition getChordTransition(String fromSymbol, String toSymbol) {
-    final ChordVoicing? fromChord = _chords[fromSymbol];
-    final ChordVoicing? toChord = _chords[toSymbol];
+    final ChordVoicing? fromChord = getChordBySymbol(fromSymbol);
+    final ChordVoicing? toChord = getChordBySymbol(toSymbol);
 
     final List<AnchorDot> anchors = <AnchorDot>[];
     if (fromChord != null &&

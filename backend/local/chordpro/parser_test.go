@@ -3,6 +3,7 @@ package chordpro
 import (
 	"reflect"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseSectionsAndAlignment(t *testing.T) {
@@ -213,5 +214,62 @@ func TestComputeTransitionAnchorDots(t *testing.T) {
 	gd := ComputeTransition("G", gFrets, gFingers, "D", dFrets, dFingers, false)
 	if len(gd.AnchorDots) != 0 {
 		t.Errorf("expected 0 anchor dots between G and D, got %+v", gd.AnchorDots)
+	}
+}
+
+func TestCombinedTransposeEasyModeCharIndexSafety(t *testing.T) {
+	raw := "{start_of_verse: Verse 1}\n" +
+		"[E]Sunrise over [Am]café roofs, [A]hold [Em]steady [G]\n" +
+		"{end_of_verse}"
+
+	baseline := Parse(raw, false, 0)
+	if len(baseline.Sections) != 1 || len(baseline.Sections[0].Lines) != 1 {
+		t.Fatalf("unexpected baseline parse: %+v", baseline)
+	}
+	baseLine := baseline.Sections[0].Lines[0]
+	runeLen := utf8.RuneCountInString(baseLine.Lyrics)
+
+	for semi := -6; semi <= 6; semi++ {
+		for _, easy := range []bool{false, true} {
+			parsed := Parse(raw, easy, semi)
+			line := parsed.Sections[0].Lines[0]
+			if line.Lyrics != baseLine.Lyrics {
+				t.Fatalf("semi=%d easy=%v altered lyrics: got %q, want %q", semi, easy, line.Lyrics, baseLine.Lyrics)
+			}
+			if len(line.Chords) != len(baseLine.Chords) {
+				t.Fatalf("semi=%d easy=%v chord count mismatch: %d vs %d", semi, easy, len(line.Chords), len(baseLine.Chords))
+			}
+			for i, tok := range line.Chords {
+				if tok.CharIndex != baseLine.Chords[i].CharIndex {
+					t.Errorf("semi=%d easy=%v token %d charIndex shifted: got %d, want %d",
+						semi, easy, i, tok.CharIndex, baseLine.Chords[i].CharIndex)
+				}
+				if tok.CharIndex < 0 || tok.CharIndex > runeLen {
+					t.Errorf("semi=%d easy=%v token %d charIndex %d out of bounds [0, %d]",
+						semi, easy, i, tok.CharIndex, runeLen)
+				}
+			}
+		}
+	}
+
+	// Verify transposed chords triggering Easy Mode deterministically:
+	// E +1 -> F -> FMaj7; Am +2 -> Bm -> Bm7; A +2 -> B -> B7; Em +1 -> Fm -> Fm7; Em +2 -> F#m -> F#m7
+	plus1 := Parse("[E]a [Em]b", true, 1).Sections[0].Lines[0].Chords
+	if plus1[0].OriginalSymbol != "F" || plus1[0].Symbol != "FMaj7" || !plus1[0].WasSimplified {
+		t.Errorf("E+1 easy mode mismatch: %+v", plus1[0])
+	}
+	if plus1[1].OriginalSymbol != "Fm" || plus1[1].Symbol != "Fm7" || !plus1[1].WasSimplified {
+		t.Errorf("Em+1 easy mode mismatch: %+v", plus1[1])
+	}
+
+	plus2 := Parse("[Am]a [A]b [Em]c", true, 2).Sections[0].Lines[0].Chords
+	if plus2[0].OriginalSymbol != "Bm" || plus2[0].Symbol != "Bm7" || !plus2[0].WasSimplified {
+		t.Errorf("Am+2 easy mode mismatch: %+v", plus2[0])
+	}
+	if plus2[1].OriginalSymbol != "B" || plus2[1].Symbol != "B7" || !plus2[1].WasSimplified {
+		t.Errorf("A+2 easy mode mismatch: %+v", plus2[1])
+	}
+	if plus2[2].OriginalSymbol != "F#m" || plus2[2].Symbol != "F#m7" || !plus2[2].WasSimplified {
+		t.Errorf("Em+2 easy mode mismatch: %+v", plus2[2])
 	}
 }

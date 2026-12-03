@@ -70,6 +70,14 @@ type ChordVoicing struct {
 	UsedInSongIds   []string `json:"usedInSongIds"`
 }
 
+// ChordComparisonPair pairs a barre/standard chord with its Easy Mode alternative for comparison.
+type ChordComparisonPair struct {
+	RequestedSymbol   string        `json:"requestedSymbol"`
+	Standard          *ChordVoicing `json:"standard"`
+	Simplified        *ChordVoicing `json:"simplified"`
+	HasComparisonPair bool          `json:"hasComparisonPair"`
+}
+
 // LocalRepository defines the 9 local-first operations consumed by the frontend.
 type LocalRepository interface {
 	ListSongs(filter string, artist string, query string) ([]SongSummary, error)

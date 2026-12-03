@@ -674,3 +674,172 @@ func TestBoundaryAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestFlutter350MaterialUIComplianceAndMilestone2Contracts(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+	dartFiles := collectFiles(t, libDir, ".dart")
+
+	pubspecBytes, err := os.ReadFile(filepath.Join(fe, "pubspec.yaml"))
+	if err != nil {
+		t.Fatalf("read pubspec.yaml: %v", err)
+	}
+	if !strings.Contains(string(pubspecBytes), "material_ui:") {
+		t.Errorf("frontend/pubspec.yaml missing material_ui dependency for Flutter 3.50")
+	}
+
+	var allCode strings.Builder
+	for _, f := range dartFiles {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		rel, _ := filepath.Rel(repoRoot(t), f)
+		rel = filepath.ToSlash(rel)
+		cleaned := stripDartComments(string(raw))
+		lines := strings.Split(cleaned, "\n")
+		for idx, line := range lines {
+			if strings.Contains(line, "package:flutter/material.dart") {
+				t.Errorf("deprecated import [package:flutter/material.dart] at %s:%d (must use package:material_ui/material_ui.dart)", rel, idx+1)
+			}
+		}
+		allCode.WriteString(cleaned)
+		allCode.WriteByte('\n')
+	}
+	code := allCode.String()
+
+	// Stitch tint tokens
+	for _, tok := range []struct {
+		name string
+		hex  string
+	}{
+		{"terracottaTint", "FFEDE8"},
+		{"terracottaDeep", "822801"},
+		{"sageTint", "E8EFE6"},
+		{"sageDeep", "2D4F36"},
+	} {
+		re := regexp.MustCompile(`(?i)(?:#|0xFF)` + tok.hex)
+		if !re.MatchString(code) {
+			t.Errorf("missing Stitch tint token %s (#%s / 0xFF%s) in frontend/lib/", tok.name, tok.hex, tok.hex)
+		}
+	}
+
+	// Milestone 2 repository methods & ChordComparisonPair model
+	for _, sym := range []string{
+		"getEasyMode",
+		"setEasyMode",
+		"getFontScale",
+		"setFontScale",
+		"getChordBySymbol",
+		"getChordComparisonPair",
+		"ChordComparisonPair",
+	} {
+		if !regexp.MustCompile(`\b` + sym + `\b`).MatchString(code) {
+			t.Errorf("missing Milestone 2 symbol %q in frontend/lib/", sym)
+		}
+	}
+}
+
+func TestMilestone2SongPlayerFretboardAudioAndSheet(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+
+	readCleaned := func(relPath string) string {
+		t.Helper()
+		full := filepath.Join(libDir, filepath.FromSlash(relPath))
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("missing required Milestone 2 file frontend/lib/%s: %v", relPath, err)
+		}
+		return stripDartComments(string(raw))
+	}
+
+	// 1. Songbook Home routes to SongPlayerScreen and legacy preview screen is removed
+	homeCode := readCleaned("screens/songbook_home_screen.dart")
+	if !strings.Contains(homeCode, "SongPlayerScreen") {
+		t.Errorf("songbook_home_screen.dart does not route to SongPlayerScreen")
+	}
+	if _, err := os.Stat(filepath.Join(libDir, "screens", "song_preview_screen.dart")); err == nil {
+		t.Errorf("obsolete song_preview_screen.dart still exists; expected replacement by song_player_screen.dart")
+	}
+
+	// 2. Procedural GuitarFretboard CustomPainter
+	fretCode := readCleaned("widgets/guitar_fretboard.dart")
+	for _, req := range []string{
+		"CustomPaint",
+		"CustomPainter",
+		"2.2",
+		"4.5",
+		"baseFret == 1",
+		"1 Index • 2 Mid • 3 Ring • 4 Pinky",
+		"anchorDots",
+		"accentSage",
+		"accentTerracotta",
+	} {
+		if !strings.Contains(fretCode, req) {
+			t.Errorf("guitar_fretboard.dart missing procedural fretboard requirement %q", req)
+		}
+	}
+
+	// 3. Offline ChordAudioEngine
+	audioCode := readCleaned("audio/chord_audio_engine.dart")
+	for _, req := range []string{
+		"ChordAudioEngine",
+		"LocalChordAudioEngine",
+		"playChordStrum",
+		"playStringPluck",
+		"isPlaying",
+		"dispose",
+		"82.41",
+		"329.63",
+	} {
+		if !strings.Contains(audioCode, req) {
+			t.Errorf("chord_audio_engine.dart missing offline audio requirement %q", req)
+		}
+	}
+
+	// 4. Tap-a-Chord Bottom Sheet
+	sheetCode := readCleaned("widgets/tap_a_chord_sheet.dart")
+	for _, req := range []string{
+		"showTapAChordSheet",
+		"TapAChordSheet",
+		"Beginner Friendly • No Barre",
+		"GuitarFretboard",
+		"Hear ${voicing.symbol} Strum",
+		"Compare with Standard",
+		"Back to Easy",
+		"dockActionSize",
+		"minTouchTarget",
+	} {
+		if !strings.Contains(sheetCode, req) {
+			t.Errorf("tap_a_chord_sheet.dart missing Tap-a-Chord requirement %q", req)
+		}
+	}
+
+	// 5. SongPlayerScreen sticky bar, chord strip, charIndex alignment, and Ticker dock
+	playerCode := readCleaned("screens/song_player_screen.dart")
+	for _, req := range []string{
+		"SongPlayerScreen",
+		"Ticker",
+		"UserScrollNotification",
+		"Easy F: ON",
+		"Easy F: OFF",
+		"'Aa'",
+		"Capo",
+		"setEasyMode",
+		"setFontScale",
+		"updateScrollSpeed",
+		"charIndex",
+		"showTapAChordSheet",
+		"dockSurface",
+		"dockActionSize",
+		"minTouchTarget",
+		"0.5",
+		"2.0",
+		"strummingPattern",
+	} {
+		if !strings.Contains(playerCode, req) {
+			t.Errorf("song_player_screen.dart missing Song Player requirement %q", req)
+		}
+	}
+}

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
 import '../repositories/bundled_local_song_repository.dart';
@@ -7,7 +7,7 @@ import '../theme/warm_paper_theme.dart';
 import '../widgets/continue_playing_card.dart';
 import '../widgets/filter_pill_row.dart';
 import '../widgets/song_list_row.dart';
-import 'song_preview_screen.dart';
+import 'song_player_screen.dart';
 
 /// Synchronous local-first Songbook Home screen with instant search and filters.
 class SongbookHomeScreen extends StatefulWidget {
@@ -78,7 +78,7 @@ class _SongbookHomeScreenState extends State<SongbookHomeScreen> {
     Navigator.of(context)
         .push<void>(
           MaterialPageRoute<void>(
-            builder: (_) => SongPreviewScreen(
+            builder: (_) => SongPlayerScreen(
               songId: song.id,
               repository: widget.repository,
             ),

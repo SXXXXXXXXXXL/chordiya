@@ -67,8 +67,9 @@ class ChordVoicing {
           .toList(growable: false),
       baseFret: (json['baseFret'] as num?)?.toInt() ?? 1,
       beginnerTip: json['beginnerTip'] as String,
-      usedInSongIds: (json['usedInSongIds'] as List<dynamic>? ?? const <dynamic>[])
-          .cast<String>(),
+      usedInSongIds:
+          (json['usedInSongIds'] as List<dynamic>? ?? const <dynamic>[])
+              .cast<String>(),
     );
   }
 
@@ -82,6 +83,42 @@ class ChordVoicing {
         'baseFret': baseFret,
         'beginnerTip': beginnerTip,
         'usedInSongIds': usedInSongIds,
+      };
+}
+
+/// Bidirectional standard-vs-simplified chord pair for Tap-a-Chord comparison.
+@immutable
+class ChordComparisonPair {
+  const ChordComparisonPair({
+    required this.requestedSymbol,
+    required this.hasComparisonPair,
+    this.standard,
+    this.simplified,
+  });
+
+  final String requestedSymbol;
+  final bool hasComparisonPair;
+  final ChordVoicing? standard;
+  final ChordVoicing? simplified;
+
+  factory ChordComparisonPair.fromJson(Map<String, dynamic> json) {
+    return ChordComparisonPair(
+      requestedSymbol: json['requestedSymbol'] as String,
+      hasComparisonPair: json['hasComparisonPair'] as bool? ?? false,
+      standard: json['standard'] is Map<String, dynamic>
+          ? ChordVoicing.fromJson(json['standard'] as Map<String, dynamic>)
+          : null,
+      simplified: json['simplified'] is Map<String, dynamic>
+          ? ChordVoicing.fromJson(json['simplified'] as Map<String, dynamic>)
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'requestedSymbol': requestedSymbol,
+        'hasComparisonPair': hasComparisonPair,
+        'standard': standard?.toJson(),
+        'simplified': simplified?.toJson(),
       };
 }
 
@@ -119,9 +156,8 @@ class ChordTransition {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'fromChord': fromChord,
         'toChord': toChord,
-        'anchorDots': anchorDots
-            .map((AnchorDot d) => d.toJson())
-            .toList(growable: false),
+        'anchorDots':
+            anchorDots.map((AnchorDot d) => d.toJson()).toList(growable: false),
         'coachingTip': coachingTip,
         'recommendedBpm': recommendedBpm,
       };

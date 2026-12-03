@@ -2,8 +2,9 @@ import '../models/models.dart';
 
 /// Synchronous, zero-delay local-first repository interface.
 ///
-/// Mirrors docs/api_local_data_contract.md Section 3. Implementations must
-/// read/write local storage or memory only and never trigger network calls.
+/// Mirrors docs/api_local_data_contract.md Section 3 plus local preference and
+/// chord-comparison helpers. Implementations must read/write local storage or
+/// memory only and never trigger network calls.
 abstract interface class LocalSongRepository {
   /// Returns matching song summaries for filter ('all' | 'saved' | 'slow'),
   /// optional artist, and optional search query.
@@ -48,4 +49,22 @@ abstract interface class LocalSongRepository {
     required String rawText,
     bool easyMode = true,
   });
+
+  /// Returns persisted Easy Mode preference (defaults to true).
+  bool getEasyMode();
+
+  /// Persists Easy Mode preference locally.
+  void setEasyMode(bool enabled);
+
+  /// Returns persisted lyric font scale multiplier (defaults to 1.0, range 0.5..2.0).
+  double getFontScale();
+
+  /// Persists lyric font scale multiplier locally (clamped to 0.5..2.0).
+  void setFontScale(double scale);
+
+  /// Looks up a chord voicing by symbol (case-insensitive fallback).
+  ChordVoicing? getChordBySymbol(String symbol);
+
+  /// Returns standard-vs-simplified pair metadata for any chord symbol.
+  ChordComparisonPair getChordComparisonPair(String symbol);
 }

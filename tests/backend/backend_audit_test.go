@@ -2,6 +2,8 @@ package backend_test
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -524,4 +526,314 @@ func chordsMustFind(t *testing.T, repo *local.SQLiteRepository, sym string) loca
 	}
 	t.Fatalf("chord %q not found", sym)
 	return local.ChordVoicing{}
+}
+
+func TestAllStarterSongsTransposeAndEasyModeCharIndexSafety(t *testing.T) {
+	repo := openTempRepo(t)
+	songs, err := repo.ListSongs("all", "", "")
+	if err != nil {
+		t.Fatalf("ListSongs: %v", err)
+	}
+	if len(songs) != 9 {
+		t.Fatalf("expected 9 starter songs, got %d", len(songs))
+	}
+
+	for _, s := range songs {
+		var beforeBody string
+		if err := repo.DB().QueryRow(`SELECT chordpro_body FROM songs WHERE id = ?`, s.ID).Scan(&beforeBody); err != nil {
+			t.Fatalf("query body for %s: %v", s.ID, err)
+		}
+
+		for semitones := -6; semitones <= 6; semitones++ {
+			stdDetail, err := repo.GetSongDetail(s.ID, false, semitones)
+			if err != nil {
+				t.Fatalf("GetSongDetail(%s, false, %d): %v", s.ID, semitones, err)
+			}
+			easyDetail, err := repo.GetSongDetail(s.ID, true, semitones)
+			if err != nil {
+				t.Fatalf("GetSongDetail(%s, true, %d): %v", s.ID, semitones, err)
+			}
+			if len(stdDetail.Sections) != len(easyDetail.Sections) {
+				t.Fatalf("%s semitone %d: section count mismatch std=%d easy=%d", s.ID, semitones, len(stdDetail.Sections), len(easyDetail.Sections))
+			}
+
+			for si := range stdDetail.Sections {
+				stdSec := stdDetail.Sections[si]
+				easySec := easyDetail.Sections[si]
+				if len(stdSec.Lines) != len(easySec.Lines) {
+					t.Fatalf("%s semitone %d section %d: line count mismatch", s.ID, semitones, si)
+				}
+				for li := range stdSec.Lines {
+					stdLine := stdSec.Lines[li]
+					easyLine := easySec.Lines[li]
+					if stdLine.Lyrics != easyLine.Lyrics {
+						t.Fatalf("%s semitone %d: lyrics mutated between easyMode=false (%q) and easyMode=true (%q)", s.ID, semitones, stdLine.Lyrics, easyLine.Lyrics)
+					}
+					runeLen := len([]rune(stdLine.Lyrics))
+					if len(stdLine.Chords) != len(easyLine.Chords) {
+						t.Fatalf("%s semitone %d: chord count mismatch on line %d", s.ID, semitones, li)
+					}
+					for ci := range stdLine.Chords {
+						sc := stdLine.Chords[ci]
+						ec := easyLine.Chords[ci]
+						if sc.CharIndex != ec.CharIndex {
+							t.Errorf("%s semitone %d: charIndex drifted std=%d easy=%d", s.ID, semitones, sc.CharIndex, ec.CharIndex)
+						}
+						if sc.CharIndex < 0 || sc.CharIndex > runeLen {
+							t.Errorf("%s semitone %d: charIndex %d out of bounds [0, %d]", s.ID, semitones, sc.CharIndex, runeLen)
+						}
+						if sc.WasSimplified {
+							t.Errorf("%s semitone %d: easyMode=false must not simplify %+v", s.ID, semitones, sc)
+						}
+						if ec.OriginalSymbol != sc.Symbol {
+							t.Errorf("%s semitone %d: easy OriginalSymbol=%q want %q", s.ID, semitones, ec.OriginalSymbol, sc.Symbol)
+						}
+					}
+				}
+			}
+		}
+
+		var afterBody string
+		if err := repo.DB().QueryRow(`SELECT chordpro_body FROM songs WHERE id = ?`, s.ID).Scan(&afterBody); err != nil {
+			t.Fatalf("re-query body for %s: %v", s.ID, err)
+		}
+		if beforeBody != afterBody {
+			t.Errorf("stored chordpro_body mutated for %s", s.ID)
+		}
+	}
+
+	// Deterministic Easy Mode after transposition (E +1 -> F -> FMaj7)
+	parsed := chordpro.Parse("[E]Lift [Am]up", true, 1)
+	tok := parsed.Sections[0].Lines[0].Chords[0]
+	if tok.OriginalSymbol != "F" || tok.Symbol != "FMaj7" || !tok.WasSimplified {
+		t.Errorf("transposed E+1 in Easy Mode = %+v, want Symbol=FMaj7 OriginalSymbol=F WasSimplified=true", tok)
+	}
+}
+
+func TestSeedChordCoverageAcrossAllSongsAndPairs(t *testing.T) {
+	repo := openTempRepo(t)
+	songs, err := repo.ListSongs("all", "", "")
+	if err != nil {
+		t.Fatalf("ListSongs: %v", err)
+	}
+
+	seenSongChords := make(map[string]bool)
+	for _, s := range songs {
+		var body string
+		if err := repo.DB().QueryRow(`SELECT chordpro_body FROM songs WHERE id = ?`, s.ID).Scan(&body); err != nil {
+			t.Fatalf("query chordpro_body for %s: %v", s.ID, err)
+		}
+		extracted := chordpro.ExtractUniqueChords(body)
+		if !reflect.DeepEqual(s.UniqueChords, extracted) {
+			t.Errorf("song %s uniqueChords=%v differs from extracted=%v", s.ID, s.UniqueChords, extracted)
+		}
+
+		for _, easy := range []bool{false, true} {
+			detail, err := repo.GetSongDetail(s.ID, easy, 0)
+			if err != nil {
+				t.Fatalf("GetSongDetail(%s, %v): %v", s.ID, easy, err)
+			}
+			for _, sym := range detail.ActiveChords {
+				seenSongChords[sym] = true
+			}
+		}
+	}
+
+	// Add all 5 standard/easy pairs
+	pairSymbols := []string{"F", "FMaj7", "Bm", "Bm7", "B", "B7", "F#m", "F#m7", "Fm", "Fm7"}
+	for _, sym := range pairSymbols {
+		seenSongChords[sym] = true
+	}
+
+	for sym := range seenSongChords {
+		cv, err := repo.GetChordBySymbol(sym)
+		if err != nil {
+			t.Errorf("missing chord %q in seed chords table: %v", sym, err)
+			continue
+		}
+		if cv.BaseFret < 1 {
+			t.Errorf("chord %q invalid baseFret=%d", sym, cv.BaseFret)
+		}
+		if strings.TrimSpace(cv.BeginnerTip) == "" {
+			t.Errorf("chord %q missing plain-English beginnerTip", sym)
+		}
+		for i := 0; i < 6; i++ {
+			if cv.Frets[i] < -1 || cv.Frets[i] > 12 {
+				t.Errorf("chord %q frets[%d]=%d out of [-1..12]", sym, i, cv.Frets[i])
+			}
+			if cv.Fingers[i] < 0 || cv.Fingers[i] > 4 {
+				t.Errorf("chord %q fingers[%d]=%d out of [0..4]", sym, i, cv.Fingers[i])
+			}
+		}
+	}
+}
+
+func TestAppPreferencesPersistenceAcrossReopen(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "prefs_persist.db")
+	repo1, err := local.OpenSQLiteRepository(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLiteRepository 1: %v", err)
+	}
+
+	if easy, err := repo1.GetEasyMode(); err != nil || !easy {
+		t.Fatalf("default GetEasyMode = (%v, %v), want (true, nil)", easy, err)
+	}
+	if scale, err := repo1.GetFontScale(); err != nil || scale != 1.0 {
+		t.Fatalf("default GetFontScale = (%v, %v), want (1.0, nil)", scale, err)
+	}
+
+	// Reject invalid values
+	if err := repo1.SetPreference("easy_mode", "invalid"); err == nil {
+		t.Errorf("expected SetPreference('easy_mode', 'invalid') to fail")
+	}
+	for _, badScale := range []float64{0.49, 2.01, math.NaN(), math.Inf(1)} {
+		if err := repo1.SetFontScale(badScale); err == nil {
+			t.Errorf("expected SetFontScale(%v) to fail", badScale)
+		}
+	}
+
+	if err := repo1.SetEasyMode(false); err != nil {
+		t.Fatalf("SetEasyMode(false): %v", err)
+	}
+	if err := repo1.SetFontScale(1.37); err != nil {
+		t.Fatalf("SetFontScale(1.37): %v", err)
+	}
+	if err := repo1.SetPreference("theme_mode", "oled_dark"); err != nil {
+		t.Fatalf("SetPreference(theme_mode): %v", err)
+	}
+	if err := repo1.Close(); err != nil {
+		t.Fatalf("Close repo1: %v", err)
+	}
+
+	repo2, err := local.OpenSQLiteRepository(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLiteRepository 2: %v", err)
+	}
+	defer func() { _ = repo2.Close() }()
+
+	if easy, err := repo2.GetEasyMode(); err != nil || easy {
+		t.Errorf("reopened GetEasyMode = (%v, %v), want (false, nil)", easy, err)
+	}
+	if scale, err := repo2.GetFontScale(); err != nil || math.Abs(scale-1.37) > 1e-6 {
+		t.Errorf("reopened GetFontScale = (%v, %v), want (1.37, nil)", scale, err)
+	}
+	prefs, err := repo2.GetPreferences()
+	if err != nil {
+		t.Fatalf("reopened GetPreferences: %v", err)
+	}
+	if prefs["theme_mode"] != "oled_dark" {
+		t.Errorf("reopened theme_mode = %q, want 'oled_dark'", prefs["theme_mode"])
+	}
+}
+
+func TestLastPlayedAtMonotonicUpdates(t *testing.T) {
+	repo := openTempRepo(t)
+	ids := []string{
+		"niki-lose",
+		"niki-backburner",
+		"taylor-swift-lover",
+		"taylor-swift-cardigan",
+		"niki-la-la-lost-you",
+	}
+
+	var prevTs int64 = -1
+	for i, id := range ids {
+		if i%2 == 0 {
+			if _, err := repo.GetSongDetail(id, true, 0); err != nil {
+				t.Fatalf("GetSongDetail(%s): %v", id, err)
+			}
+		} else {
+			if err := repo.MarkSongPlayed(id); err != nil {
+				t.Fatalf("MarkSongPlayed(%s): %v", id, err)
+			}
+		}
+
+		last, err := repo.GetLastPlayedSong()
+		if err != nil {
+			t.Fatalf("GetLastPlayedSong after %s: %v", id, err)
+		}
+		if last == nil || last.ID != id {
+			t.Fatalf("after opening %s, GetLastPlayedSong returned %+v", id, last)
+		}
+		if last.LastPlayedAt == nil || *last.LastPlayedAt <= prevTs {
+			t.Fatalf("last_played_at not strictly monotonic for %s: prev=%d curr=%v", id, prevTs, last.LastPlayedAt)
+		}
+		prevTs = *last.LastPlayedAt
+	}
+}
+
+func TestChordLookupAndComparisonPairsAndLatency(t *testing.T) {
+	repo := openTempRepo(t)
+
+	// Case-insensitive + whitespace lookup + UsedInSongIds
+	start := time.Now()
+	fmaj7, err := repo.GetChordBySymbol("  fmaj7 ")
+	if err != nil {
+		t.Fatalf("GetChordBySymbol('  fmaj7 '): %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Millisecond {
+		t.Errorf("GetChordBySymbol took %v (>= 5ms)", elapsed)
+	}
+	if fmaj7.Symbol != "FMaj7" || len(fmaj7.UsedInSongIds) == 0 {
+		t.Errorf("unexpected FMaj7 lookup: %+v", fmaj7)
+	}
+
+	if _, err := repo.GetChordBySymbol("Z#maj9"); !errors.Is(err, local.ErrNotFound) {
+		t.Errorf("expected ErrNotFound for unknown chord, got %v", err)
+	}
+
+	// Bidirectional comparison pairs
+	pairs := []struct {
+		std  string
+		simp string
+	}{
+		{"F", "FMaj7"},
+		{"Bm", "Bm7"},
+		{"B", "B7"},
+		{"F#m", "F#m7"},
+		{"Fm", "Fm7"},
+	}
+
+	for _, p := range pairs {
+		for _, req := range []string{p.std, p.simp} {
+			t0 := time.Now()
+			cp, err := repo.GetChordComparisonPair(req)
+			if err != nil {
+				t.Fatalf("GetChordComparisonPair(%s): %v", req, err)
+			}
+			if d := time.Since(t0); d >= 5*time.Millisecond {
+				t.Errorf("GetChordComparisonPair(%s) took %v (>= 5ms)", req, d)
+			}
+			if !cp.HasComparisonPair || cp.Standard == nil || cp.Simplified == nil {
+				t.Fatalf("expected full comparison pair for %s, got %+v", req, cp)
+			}
+			if cp.Standard.Symbol != p.std || cp.Simplified.Symbol != p.simp {
+				t.Errorf("pair for %s = (%s, %s), want (%s, %s)", req, cp.Standard.Symbol, cp.Simplified.Symbol, p.std, p.simp)
+			}
+		}
+	}
+
+	// Non-pair chord
+	cPair, err := repo.GetChordComparisonPair("C")
+	if err != nil {
+		t.Fatalf("GetChordComparisonPair('C'): %v", err)
+	}
+	if cPair.HasComparisonPair || cPair.Standard == nil || cPair.Standard.Symbol != "C" || cPair.Simplified != nil {
+		t.Errorf("unexpected non-pair result for C: %+v", cPair)
+	}
+
+	// Verify ChordComparisonPair JSON field names
+	raw, err := json.Marshal(cPair)
+	if err != nil {
+		t.Fatalf("marshal ChordComparisonPair: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal ChordComparisonPair: %v", err)
+	}
+	for _, k := range []string{"requestedSymbol", "standard", "simplified", "hasComparisonPair"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("ChordComparisonPair JSON missing key %q: %s", k, string(raw))
+		}
+	}
 }
