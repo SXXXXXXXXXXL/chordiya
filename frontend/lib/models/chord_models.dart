@@ -131,6 +131,10 @@ class ChordTransition {
     required this.anchorDots,
     required this.coachingTip,
     required this.recommendedBpm,
+    this.fromVoicing,
+    this.toVoicing,
+    this.usedInSongIds = const <String>[],
+    this.usedInSongTitles = const <String>[],
   });
 
   final String fromChord;
@@ -138,6 +142,10 @@ class ChordTransition {
   final List<AnchorDot> anchorDots;
   final String coachingTip;
   final int recommendedBpm;
+  final ChordVoicing? fromVoicing;
+  final ChordVoicing? toVoicing;
+  final List<String> usedInSongIds;
+  final List<String> usedInSongTitles;
 
   factory ChordTransition.fromJson(Map<String, dynamic> json) {
     final List<dynamic> rawDots =
@@ -150,6 +158,18 @@ class ChordTransition {
           .toList(growable: false),
       coachingTip: json['coachingTip'] as String,
       recommendedBpm: (json['recommendedBpm'] as num).toInt(),
+      fromVoicing: json['fromVoicing'] is Map<String, dynamic>
+          ? ChordVoicing.fromJson(json['fromVoicing'] as Map<String, dynamic>)
+          : null,
+      toVoicing: json['toVoicing'] is Map<String, dynamic>
+          ? ChordVoicing.fromJson(json['toVoicing'] as Map<String, dynamic>)
+          : null,
+      usedInSongIds:
+          (json['usedInSongIds'] as List<dynamic>? ?? const <dynamic>[])
+              .cast<String>(),
+      usedInSongTitles:
+          (json['usedInSongTitles'] as List<dynamic>? ?? const <dynamic>[])
+              .cast<String>(),
     );
   }
 
@@ -160,5 +180,9 @@ class ChordTransition {
             anchorDots.map((AnchorDot d) => d.toJson()).toList(growable: false),
         'coachingTip': coachingTip,
         'recommendedBpm': recommendedBpm,
+        'fromVoicing': fromVoicing?.toJson(),
+        'toVoicing': toVoicing?.toJson(),
+        'usedInSongIds': usedInSongIds,
+        'usedInSongTitles': usedInSongTitles,
       };
 }

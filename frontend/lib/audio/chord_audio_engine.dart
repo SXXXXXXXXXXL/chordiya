@@ -6,13 +6,19 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 
-/// Offline audio engine abstraction for chord strum and single-string pluck previews.
+/// Offline audio engine abstraction for chord strum, pluck, and transition previews.
 abstract interface class ChordAudioEngine {
   /// Plays a downward acoustic strum across all unmuted strings in [voicing].
   Future<void> playChordStrum(ChordVoicing voicing);
 
   /// Plays a single string pluck at [stringIndex] (0 = Low E .. 5 = High e).
   Future<void> playStringPluck(ChordVoicing voicing, int stringIndex);
+
+  /// Convenience alias for [playStringPluck].
+  Future<void> pluckString(ChordVoicing voicing, int stringIndex);
+
+  /// Plays [from] strum followed smoothly by [to] strum for Switch Drill.
+  Future<void> playTransitionPreview(ChordVoicing from, ChordVoicing to);
 
   /// Whether an audio preview is currently sounding.
   bool get isPlaying;
@@ -134,6 +140,48 @@ class LocalChordAudioEngine implements ChordAudioEngine {
         completer.complete();
       }
     });
+    _activeTimers.add(endTimer);
+    return completer.future;
+  }
+
+  @override
+  Future<void> pluckString(ChordVoicing voicing, int stringIndex) {
+    return playStringPluck(voicing, stringIndex);
+  }
+
+  @override
+  Future<void> playTransitionPreview(ChordVoicing from, ChordVoicing to) async {
+    if (_disposed) {
+      return;
+    }
+    _cancelActiveTimers();
+
+    final List<double> fromFreqs = computeStrumFrequencies(from);
+    final List<double> toFreqs = computeStrumFrequencies(to);
+    if (fromFreqs.isEmpty && toFreqs.isEmpty) {
+      return;
+    }
+
+    _isPlaying.value = true;
+    unawaited(HapticFeedback.selectionClick());
+
+    final Completer<void> completer = Completer<void>();
+    final Timer secondStrumTimer = Timer(const Duration(milliseconds: 520), () {
+      if (_disposed) {
+        return;
+      }
+      unawaited(HapticFeedback.selectionClick());
+    });
+    final Timer endTimer = Timer(const Duration(milliseconds: 1120), () {
+      if (!_disposed) {
+        _isPlaying.value = false;
+      }
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+
+    _activeTimers.add(secondStrumTimer);
     _activeTimers.add(endTimer);
     return completer.future;
   }

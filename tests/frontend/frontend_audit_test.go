@@ -843,3 +843,98 @@ func TestMilestone2SongPlayerFretboardAudioAndSheet(t *testing.T) {
 		}
 	}
 }
+
+func TestMilestone3ChordsLibraryAndLearnerScreen(t *testing.T) {
+	fe := frontendDir(t)
+	libDir := filepath.Join(fe, "lib")
+
+	readCleaned := func(relPath string) string {
+		t.Helper()
+		full := filepath.Join(libDir, filepath.FromSlash(relPath))
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("missing required Milestone 3 file frontend/lib/%s: %v", relPath, err)
+		}
+		return stripDartComments(string(raw))
+	}
+
+	// 1. AppShell wires ChordsLibraryScreen into 3rd tab (no _ChordsPlaceholderTab)
+	shellCode := readCleaned("app_shell.dart")
+	if !strings.Contains(shellCode, "ChordsLibraryScreen") {
+		t.Errorf("app_shell.dart does not wire ChordsLibraryScreen")
+	}
+	if strings.Contains(shellCode, "_ChordsPlaceholderTab") {
+		t.Errorf("app_shell.dart still contains _ChordsPlaceholderTab")
+	}
+
+	// 2. Models & Audio extensions
+	modelsCode := readCleaned("models/chord_models.dart")
+	for _, fld := range []string{"fromVoicing", "toVoicing", "usedInSongIds", "usedInSongTitles"} {
+		if !strings.Contains(modelsCode, fld) {
+			t.Errorf("chord_models.dart missing Milestone 3 field %q", fld)
+		}
+	}
+	audioCode := readCleaned("audio/chord_audio_engine.dart")
+	for _, fn := range []string{"pluckString", "playTransitionPreview"} {
+		if !strings.Contains(audioCode, fn) {
+			t.Errorf("chord_audio_engine.dart missing Milestone 3 method %q", fn)
+		}
+	}
+	fretCode := readCleaned("widgets/guitar_fretboard.dart")
+	for _, prop := range []string{"showLegend", "showFingerNumbers", "anchorDots"} {
+		if !strings.Contains(fretCode, prop) {
+			t.Errorf("guitar_fretboard.dart missing property %q", prop)
+		}
+	}
+
+	// 3. ChordsLibraryScreen: strictly 2-column grid, 4 filter pills, Practice Transitions banner, In N songs
+	libCode := readCleaned("screens/chords_library_screen.dart")
+	if !regexp.MustCompile(`crossAxisCount\s*:\s*2\b`).MatchString(libCode) {
+		t.Errorf("chords_library_screen.dart missing strictly 2-column grid (crossAxisCount: 2)")
+	}
+	if regexp.MustCompile(`crossAxisCount\s*:\s*[3-9]`).MatchString(libCode) {
+		t.Errorf("anti-slop violation: chords_library_screen.dart uses >2-column chord grid")
+	}
+	for _, req := range []string{
+		"ChordsLibraryScreen",
+		"In My Songs",
+		"Easy Swaps",
+		"Open Chords",
+		"'All'",
+		"PRACTICE TRANSITIONS",
+		"C ↔ FMaj7",
+		"'Practice'",
+		"In $songCount songs",
+		"ChordLearnerScreen",
+		"minTouchTarget",
+	} {
+		if !strings.Contains(libCode, req) {
+			t.Errorf("chords_library_screen.dart missing requirement %q", req)
+		}
+	}
+
+	// 4. ChordLearnerScreen: Single Chord + Switch Drill, pluckString, Used in:, ANCHOR, Slow Metronome 40-90 BPM
+	learnerCode := readCleaned("screens/chord_learner_screen.dart")
+	for _, req := range []string{
+		"ChordLearnerScreen",
+		"Single Chord",
+		"Switch Drill",
+		"pluckString",
+		"playTransitionPreview",
+		"Used in:",
+		"SongPlayerScreen",
+		"ANCHOR",
+		"anchorDots",
+		"Slow Metronome",
+		"_minBpm = 40",
+		"_maxBpm = 90",
+		"_metronomeBpm = 60",
+		"_beatCount < 4",
+		"dockActionSize",
+		"minTouchTarget",
+	} {
+		if !strings.Contains(learnerCode, req) {
+			t.Errorf("chord_learner_screen.dart missing requirement %q", req)
+		}
+	}
+}

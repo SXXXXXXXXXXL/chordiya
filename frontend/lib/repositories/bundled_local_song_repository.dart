@@ -38,6 +38,19 @@ class BundledLocalSongRepository implements LocalSongRepository {
     'Fm7': 'Fm',
   };
 
+  static const List<String> _easySwapOrder = <String>[
+    'FMaj7',
+    'F',
+    'Bm7',
+    'Bm',
+    'B7',
+    'B',
+    'F#m7',
+    'F#m',
+    'Fm7',
+    'Fm',
+  ];
+
   static const List<String> _chromaticScale = <String>[
     'C',
     'C#',
@@ -346,11 +359,11 @@ class BundledLocalSongRepository implements LocalSongRepository {
         continue;
       }
       if (normalizedScope == 'easy_swaps' &&
-          chord.easyAlternative == null &&
-          !_easySubstitutions.containsValue(chord.symbol)) {
+          !_easySwapOrder.contains(chord.symbol)) {
         continue;
       }
-      if (normalizedScope == 'open' && chord.isBarre) {
+      if (normalizedScope == 'open' &&
+          (chord.isBarre || chord.baseFret != 1)) {
         continue;
       }
       if (normalizedQuery.isNotEmpty) {
@@ -365,6 +378,39 @@ class BundledLocalSongRepository implements LocalSongRepository {
       results.add(_withComputedSongUsage(chord));
     }
 
+    results.sort((ChordVoicing a, ChordVoicing b) {
+      if (normalizedQuery.isNotEmpty) {
+        final bool aPrefix =
+            a.symbol.toLowerCase().startsWith(normalizedQuery) ||
+                a.displayName.toLowerCase().startsWith(normalizedQuery);
+        final bool bPrefix =
+            b.symbol.toLowerCase().startsWith(normalizedQuery) ||
+                b.displayName.toLowerCase().startsWith(normalizedQuery);
+        if (aPrefix != bPrefix) {
+          return aPrefix ? -1 : 1;
+        }
+      }
+      if (normalizedScope == 'in_my_songs') {
+        final int freqCmp =
+            b.usedInSongIds.length.compareTo(a.usedInSongIds.length);
+        if (freqCmp != 0) {
+          return freqCmp;
+        }
+        final int barreCmp =
+            (a.isBarre ? 1 : 0).compareTo(b.isBarre ? 1 : 0);
+        if (barreCmp != 0) {
+          return barreCmp;
+        }
+        return a.symbol.compareTo(b.symbol);
+      }
+      if (normalizedScope == 'easy_swaps') {
+        return _easySwapOrder
+            .indexOf(a.symbol)
+            .compareTo(_easySwapOrder.indexOf(b.symbol));
+      }
+      return a.symbol.compareTo(b.symbol);
+    });
+
     return List<ChordVoicing>.unmodifiable(results);
   }
 
@@ -372,6 +418,9 @@ class BundledLocalSongRepository implements LocalSongRepository {
   ChordTransition getChordTransition(String fromSymbol, String toSymbol) {
     final ChordVoicing? fromChord = getChordBySymbol(fromSymbol);
     final ChordVoicing? toChord = getChordBySymbol(toSymbol);
+
+    final String canonicalFrom = fromChord?.symbol ?? fromSymbol.trim();
+    final String canonicalTo = toChord?.symbol ?? toSymbol.trim();
 
     final List<AnchorDot> anchors = <AnchorDot>[];
     if (fromChord != null &&
@@ -389,8 +438,19 @@ class BundledLocalSongRepository implements LocalSongRepository {
       }
     }
 
+    final Set<String> fromSongIds =
+        fromChord?.usedInSongIds.toSet() ?? <String>{};
+    final Set<String> toSongIds =
+        toChord?.usedInSongIds.toSet() ?? <String>{};
+    final List<String> sharedSongIds =
+        fromSongIds.intersection(toSongIds).toList()..sort();
+    final List<String> sharedSongTitles = <String>[
+      for (final String id in sharedSongIds)
+        if (_songs[id] != null) _songs[id]!.summary.title,
+    ];
+
     final String tip;
-    if (fromSymbol == 'C' && toSymbol == 'FMaj7') {
+    if (canonicalFrom == 'C' && canonicalTo == 'FMaj7') {
       tip =
           'Leave Finger 1 resting on the 1st fret. Slide Fingers 2 and 3 down one string together.';
     } else if (anchors.isNotEmpty) {
@@ -403,11 +463,15 @@ class BundledLocalSongRepository implements LocalSongRepository {
     }
 
     return ChordTransition(
-      fromChord: fromSymbol,
-      toChord: toSymbol,
+      fromChord: canonicalFrom,
+      toChord: canonicalTo,
       anchorDots: List<AnchorDot>.unmodifiable(anchors),
       coachingTip: tip,
       recommendedBpm: 60,
+      fromVoicing: fromChord,
+      toVoicing: toChord,
+      usedInSongIds: List<String>.unmodifiable(sharedSongIds),
+      usedInSongTitles: List<String>.unmodifiable(sharedSongTitles),
     );
   }
 

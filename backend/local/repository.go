@@ -478,12 +478,39 @@ func (r *SQLiteRepository) UpdateScrollSpeed(id string, speed float64) error {
 	return nil
 }
 
+// easySwapOrder defines deterministic pair ordering for the Easy Swaps tab.
+var easySwapOrder = map[string]int{
+	"FMaj7": 0, "F": 1,
+	"Bm7": 2, "Bm": 3,
+	"B7": 4, "B": 5,
+	"F#m7": 6, "F#m": 7,
+	"Fm7": 8, "Fm": 9,
+}
+
+func chordQueryRank(cv ChordVoicing, normQuery string) int {
+	if normQuery == "" {
+		return 0
+	}
+	lowSym := strings.ToLower(cv.Symbol)
+	lowName := strings.ToLower(cv.DisplayName)
+	if strings.HasPrefix(lowSym, normQuery) {
+		return 0
+	}
+	if strings.HasPrefix(lowName, normQuery) {
+		return 1
+	}
+	if strings.Contains(lowSym, normQuery) || strings.Contains(lowName, normQuery) {
+		return 2
+	}
+	return -1
+}
+
 // ListChords returns chord voicings filtered by scope ('in_my_songs', 'easy_swaps', 'open', 'all') and query.
 func (r *SQLiteRepository) ListChords(scope string, query string) ([]ChordVoicing, error) {
 	normScope := strings.ToLower(strings.TrimSpace(scope))
 	normQuery := strings.ToLower(strings.TrimSpace(query))
 
-	// First load all chords so we know easy_alternative targets and can map song usage cleanly.
+	// Load all chords so we know easy_alternative targets and can map song usage cleanly.
 	chordRows, err := r.db.Query(`
 		SELECT symbol, display_name, is_barre, easy_alternative,
 		       frets_json, fingers_json, base_fret, beginner_tip
@@ -514,13 +541,17 @@ func (r *SQLiteRepository) ListChords(scope string, query string) ([]ChordVoicin
 		return nil, fmt.Errorf("iterate chords: %w", err)
 	}
 
-	// Build usedInSongIds map from songs table.
 	usedByMap, err := r.computeChordUsageMap(easyAltMap)
 	if err != nil {
 		return nil, err
 	}
 
-	filtered := make([]ChordVoicing, 0, len(allChords))
+	type rankedChord struct {
+		voicing ChordVoicing
+		rank    int
+	}
+	ranked := make([]rankedChord, 0, len(allChords))
+
 	for _, cv := range allChords {
 		if ids, ok := usedByMap[cv.Symbol]; ok && len(ids) > 0 {
 			cv.UsedInSongIds = ids
@@ -548,21 +579,47 @@ func (r *SQLiteRepository) ListChords(scope string, query string) ([]ChordVoicin
 			return nil, fmt.Errorf("%w: unsupported chord scope %q", ErrInvalidInput, scope)
 		}
 
-		if normQuery != "" {
-			symMatch := strings.Contains(strings.ToLower(cv.Symbol), normQuery)
-			nameMatch := strings.Contains(strings.ToLower(cv.DisplayName), normQuery)
-			if !symMatch && !nameMatch {
-				continue
-			}
+		rank := chordQueryRank(cv, normQuery)
+		if rank < 0 {
+			continue
 		}
-
-		filtered = append(filtered, cv)
+		ranked = append(ranked, rankedChord{voicing: cv, rank: rank})
 	}
 
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if normQuery != "" && a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		switch normScope {
+		case "in_my_songs":
+			if len(a.voicing.UsedInSongIds) != len(b.voicing.UsedInSongIds) {
+				return len(a.voicing.UsedInSongIds) > len(b.voicing.UsedInSongIds)
+			}
+		case "easy_swaps":
+			oa, oka := easySwapOrder[a.voicing.Symbol]
+			ob, okb := easySwapOrder[b.voicing.Symbol]
+			if oka && okb && oa != ob {
+				return oa < ob
+			}
+		}
+		if a.voicing.IsBarre != b.voicing.IsBarre {
+			return !a.voicing.IsBarre
+		}
+		if normScope != "in_my_songs" && a.voicing.BaseFret != b.voicing.BaseFret {
+			return a.voicing.BaseFret < b.voicing.BaseFret
+		}
+		return a.voicing.Symbol < b.voicing.Symbol
+	})
+
+	filtered := make([]ChordVoicing, len(ranked))
+	for i, item := range ranked {
+		filtered[i] = item.voicing
+	}
 	return filtered, nil
 }
 
-// GetChordTransition computes shared anchor-finger coordinates and coaching tip between two chords.
+// GetChordTransition computes shared anchor-finger coordinates, coaching tip, voicings, and shared song context.
 func (r *SQLiteRepository) GetChordTransition(fromSymbol string, toSymbol string) (*ChordTransition, error) {
 	fromSym := strings.TrimSpace(fromSymbol)
 	toSym := strings.TrimSpace(toSymbol)
@@ -570,11 +627,11 @@ func (r *SQLiteRepository) GetChordTransition(fromSymbol string, toSymbol string
 		return nil, fmt.Errorf("%w: fromSymbol and toSymbol are required", ErrInvalidInput)
 	}
 
-	fromChord, err := r.getChordBySymbol(fromSym)
+	fromChord, err := r.GetChordBySymbol(fromSym)
 	if err != nil {
 		return nil, err
 	}
-	toChord, err := r.getChordBySymbol(toSym)
+	toChord, err := r.GetChordBySymbol(toSym)
 	if err != nil {
 		return nil, err
 	}
@@ -588,7 +645,24 @@ func (r *SQLiteRepository) GetChordTransition(fromSymbol string, toSymbol string
 		toChord.Fingers,
 		toChord.IsBarre,
 	)
-	return &tr, nil
+
+	sharedIDs := intersectSortedStrings(fromChord.UsedInSongIds, toChord.UsedInSongIds)
+	sharedTitles, err := r.lookupSongTitles(sharedIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ChordTransition{
+		FromChord:        tr.FromChord,
+		ToChord:          tr.ToChord,
+		AnchorDots:       tr.AnchorDots,
+		CoachingTip:      tr.CoachingTip,
+		RecommendedBpm:   tr.RecommendedBpm,
+		FromVoicing:      fromChord,
+		ToVoicing:        toChord,
+		UsedInSongIds:    sharedIDs,
+		UsedInSongTitles: sharedTitles,
+	}, nil
 }
 
 // ParseRawChordPro parses pasted raw ChordPro text in memory without writing to SQLite.
@@ -935,6 +1009,52 @@ func (r *SQLiteRepository) getChordBySymbol(symbol string) (*ChordVoicing, error
 	}
 	cv.UsedInSongIds = make([]string, 0)
 	return &cv, nil
+}
+
+func intersectSortedStrings(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return []string{}
+	}
+	setB := make(map[string]bool, len(b))
+	for _, s := range b {
+		setB[s] = true
+	}
+	out := make([]string, 0)
+	for _, s := range a {
+		if setB[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (r *SQLiteRepository) lookupSongTitles(ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
+	rows, err := r.db.Query(`SELECT id, title FROM songs`)
+	if err != nil {
+		return nil, fmt.Errorf("query song titles: %w", err)
+	}
+	defer rows.Close()
+
+	titleByID := make(map[string]string)
+	for rows.Next() {
+		var id, title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return nil, fmt.Errorf("scan song title: %w", err)
+		}
+		titleByID[id] = title
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate song titles: %w", err)
+	}
+
+	titles := make([]string, 0, len(ids))
+	for _, id := range ids {
+		titles = append(titles, titleByID[id])
+	}
+	return titles, nil
 }
 
 type rowScanner interface {

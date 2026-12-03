@@ -837,3 +837,206 @@ func TestChordLookupAndComparisonPairsAndLatency(t *testing.T) {
 		}
 	}
 }
+
+func TestMilestone3ListChordsScopesSortingAndSearch(t *testing.T) {
+	repo := openTempRepo(t)
+
+	// 1. in_my_songs: frequency-DESC sort, Easy Mode alternatives included, sub-5ms
+	t0 := time.Now()
+	inSongs, err := repo.ListChords("in_my_songs", "")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("ListChords('in_my_songs') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("ListChords('in_my_songs'): %v", err)
+	}
+	if len(inSongs) == 0 {
+		t.Fatalf("expected non-empty in_my_songs")
+	}
+	sawFMaj7 := false
+	for i, c := range inSongs {
+		if len(c.UsedInSongIds) == 0 {
+			t.Errorf("in_my_songs returned unused chord %q", c.Symbol)
+		}
+		if c.Symbol == "FMaj7" {
+			sawFMaj7 = true
+		}
+		if i > 0 {
+			prev := inSongs[i-1]
+			if len(prev.UsedInSongIds) < len(c.UsedInSongIds) {
+				t.Errorf("in_my_songs not sorted by frequency DESC at %d: %s(%d) before %s(%d)",
+					i, prev.Symbol, len(prev.UsedInSongIds), c.Symbol, len(c.UsedInSongIds))
+			}
+			if len(prev.UsedInSongIds) == len(c.UsedInSongIds) {
+				if prev.IsBarre && !c.IsBarre {
+					t.Errorf("in_my_songs tie-break failed on is_barre at %d: %s before %s", i, prev.Symbol, c.Symbol)
+				} else if prev.IsBarre == c.IsBarre && prev.Symbol > c.Symbol {
+					t.Errorf("in_my_songs tie-break failed on symbol at %d: %s before %s", i, prev.Symbol, c.Symbol)
+				}
+			}
+		}
+	}
+	if !sawFMaj7 {
+		t.Errorf("in_my_songs missing Easy Mode alternative FMaj7")
+	}
+
+	// 2. easy_swaps: all 5 pairs present in deterministic order
+	t0 = time.Now()
+	swaps, err := repo.ListChords("easy_swaps", "")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("ListChords('easy_swaps') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("ListChords('easy_swaps'): %v", err)
+	}
+	wantSwaps := []string{"FMaj7", "F", "Bm7", "Bm", "B7", "B", "F#m7", "F#m", "Fm7", "Fm"}
+	swapSet := make(map[string]bool, len(swaps))
+	for _, c := range swaps {
+		swapSet[c.Symbol] = true
+	}
+	for _, sym := range wantSwaps {
+		if !swapSet[sym] {
+			t.Errorf("easy_swaps missing %q", sym)
+		}
+	}
+
+	// 3. open: only non-barre chords at baseFret == 1
+	t0 = time.Now()
+	openChords, err := repo.ListChords("open", "")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("ListChords('open') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("ListChords('open'): %v", err)
+	}
+	if len(openChords) == 0 {
+		t.Fatalf("expected non-empty open chords")
+	}
+	for _, c := range openChords {
+		if c.IsBarre || c.BaseFret != 1 {
+			t.Errorf("open scope returned barre/high-fret chord %+v", c)
+		}
+	}
+
+	// 4. all + prefix-prioritized search
+	t0 = time.Now()
+	allChords, err := repo.ListChords("all", "")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("ListChords('all') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("ListChords('all'): %v", err)
+	}
+	if len(allChords) < len(openChords) {
+		t.Errorf("expected all (%d) >= open (%d)", len(allChords), len(openChords))
+	}
+
+	t0 = time.Now()
+	fmSearch, err := repo.ListChords("all", "fm")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("ListChords('all', 'fm') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("ListChords('all', 'fm'): %v", err)
+	}
+	if len(fmSearch) < 3 {
+		t.Fatalf("expected >= 3 matches for 'fm', got %d", len(fmSearch))
+	}
+	if !strings.HasPrefix(strings.ToLower(fmSearch[0].Symbol), "fm") {
+		t.Errorf("expected prefix match first for 'fm', got %q", fmSearch[0].Symbol)
+	}
+
+	majSearch, err := repo.ListChords("all", "major 7")
+	if err != nil {
+		t.Fatalf("ListChords('all', 'major 7'): %v", err)
+	}
+	if len(majSearch) == 0 {
+		t.Errorf("expected displayName substring match for 'major 7'")
+	}
+}
+
+func TestMilestone3EnrichedTransitionsAndAnchorMath(t *testing.T) {
+	repo := openTempRepo(t)
+
+	// 1. C <-> FMaj7: 1 anchor {4,1,1}, voicings + shared NIKI songs populated
+	t0 := time.Now()
+	trCF, err := repo.GetChordTransition("c", "fmaj7")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("GetChordTransition('c', 'fmaj7') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("GetChordTransition('c', 'fmaj7'): %v", err)
+	}
+	wantCF := []local.AnchorDot{{StringIndex: 4, Fret: 1, Finger: 1}}
+	if !reflect.DeepEqual(trCF.AnchorDots, wantCF) {
+		t.Errorf("C -> FMaj7 anchors = %+v, want %+v", trCF.AnchorDots, wantCF)
+	}
+	if trCF.FromVoicing == nil || trCF.FromVoicing.Symbol != "C" || trCF.ToVoicing == nil || trCF.ToVoicing.Symbol != "FMaj7" {
+		t.Errorf("missing FromVoicing/ToVoicing on C->FMaj7: %+v", trCF)
+	}
+	if len(trCF.FromVoicing.UsedInSongIds) == 0 || len(trCF.ToVoicing.UsedInSongIds) == 0 {
+		t.Errorf("expected UsedInSongIds populated on FromVoicing/ToVoicing")
+	}
+	if len(trCF.UsedInSongIds) == 0 || len(trCF.UsedInSongIds) != len(trCF.UsedInSongTitles) {
+		t.Errorf("invalid UsedInSongIds/UsedInSongTitles: ids=%v titles=%v", trCF.UsedInSongIds, trCF.UsedInSongTitles)
+	}
+	sharedSet := make(map[string]bool)
+	for _, id := range trCF.UsedInSongIds {
+		sharedSet[id] = true
+	}
+	for _, mustInclude := range []string{"niki-backburner", "niki-la-la-lost-you", "niki-lose"} {
+		if !sharedSet[mustInclude] {
+			t.Errorf("C <-> FMaj7 UsedInSongIds missing %q (got %v)", mustInclude, trCF.UsedInSongIds)
+		}
+	}
+
+	// Verify enriched JSON keys
+	raw, err := json.Marshal(trCF)
+	if err != nil {
+		t.Fatalf("marshal ChordTransition: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal ChordTransition: %v", err)
+	}
+	for _, k := range []string{
+		"fromChord", "toChord", "anchorDots", "coachingTip", "recommendedBpm",
+		"fromVoicing", "toVoicing", "usedInSongIds", "usedInSongTitles",
+	} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("ChordTransition JSON missing key %q", k)
+		}
+	}
+
+	// 2. C <-> Am: 2 anchors {2,2,2} and {4,1,1}
+	t0 = time.Now()
+	trCAm, err := repo.GetChordTransition("C", "Am")
+	if d := time.Since(t0); d >= 5*time.Millisecond {
+		t.Errorf("GetChordTransition('C', 'Am') took %v (>= 5ms)", d)
+	}
+	if err != nil {
+		t.Fatalf("GetChordTransition('C', 'Am'): %v", err)
+	}
+	wantCAm := []local.AnchorDot{
+		{StringIndex: 2, Fret: 2, Finger: 2},
+		{StringIndex: 4, Fret: 1, Finger: 1},
+	}
+	if !reflect.DeepEqual(trCAm.AnchorDots, wantCAm) {
+		t.Errorf("C -> Am anchors = %+v, want %+v", trCAm.AnchorDots, wantCAm)
+	}
+
+	// 3. Zero-anchor pairs: G <-> D and G <-> C
+	for _, pair := range [][2]string{{"G", "D"}, {"G", "C"}} {
+		t0 = time.Now()
+		trZero, err := repo.GetChordTransition(pair[0], pair[1])
+		if d := time.Since(t0); d >= 5*time.Millisecond {
+			t.Errorf("GetChordTransition(%s, %s) took %v (>= 5ms)", pair[0], pair[1], d)
+		}
+		if err != nil {
+			t.Fatalf("GetChordTransition(%s, %s): %v", pair[0], pair[1], err)
+		}
+		if len(trZero.AnchorDots) != 0 {
+			t.Errorf("%s -> %s expected 0 anchor dots, got %+v", pair[0], pair[1], trZero.AnchorDots)
+		}
+	}
+}

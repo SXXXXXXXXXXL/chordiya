@@ -9,6 +9,8 @@ class GuitarFretboard extends StatelessWidget {
     super.key,
     required this.voicing,
     this.isCompact = false,
+    this.showLegend,
+    this.showFingerNumbers,
     this.anchorDots = const <AnchorDot>[],
     this.onStringTap,
     this.width,
@@ -17,6 +19,8 @@ class GuitarFretboard extends StatelessWidget {
 
   final ChordVoicing voicing;
   final bool isCompact;
+  final bool? showLegend;
+  final bool? showFingerNumbers;
   final List<AnchorDot> anchorDots;
   final ValueChanged<int>? onStringTap;
   final double? width;
@@ -27,6 +31,8 @@ class GuitarFretboard extends StatelessWidget {
     final WarmPaperColors colors = WarmPaperTheme.of(context);
     final double canvasWidth = width ?? (isCompact ? 68.0 : 232.0);
     final double canvasHeight = height ?? (isCompact ? 76.0 : 216.0);
+    final bool effectiveShowLegend = showLegend ?? !isCompact;
+    final bool effectiveShowFingerNumbers = showFingerNumbers ?? !isCompact;
 
     Widget diagram = SizedBox(
       width: canvasWidth,
@@ -36,6 +42,7 @@ class GuitarFretboard extends StatelessWidget {
           voicing: voicing,
           colors: colors,
           isCompact: isCompact,
+          showFingerNumbers: effectiveShowFingerNumbers,
           anchorDots: anchorDots,
         ),
       ),
@@ -45,8 +52,8 @@ class GuitarFretboard extends StatelessWidget {
       diagram = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapDown: (TapDownDetails details) {
-          final double leftMargin = isCompact ? 8.0 : 32.0;
-          final double rightMargin = isCompact ? 8.0 : 18.0;
+          final double leftMargin = isCompact ? 8.0 : 26.0;
+          final double rightMargin = isCompact ? 8.0 : 14.0;
           final double gridWidth =
               (canvasWidth - leftMargin - rightMargin).clamp(1.0, canvasWidth);
           final double dx =
@@ -59,7 +66,7 @@ class GuitarFretboard extends StatelessWidget {
       );
     }
 
-    if (isCompact) {
+    if (!effectiveShowLegend) {
       return diagram;
     }
 
@@ -86,12 +93,14 @@ class _GuitarFretboardPainter extends CustomPainter {
     required this.voicing,
     required this.colors,
     required this.isCompact,
+    required this.showFingerNumbers,
     required this.anchorDots,
   });
 
   final ChordVoicing voicing;
   final WarmPaperColors colors;
   final bool isCompact;
+  final bool showFingerNumbers;
   final List<AnchorDot> anchorDots;
 
   static const int _stringCount = 6;
@@ -107,10 +116,10 @@ class _GuitarFretboardPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final double leftMargin = isCompact ? 8.0 : 32.0;
-    final double rightMargin = isCompact ? 8.0 : 18.0;
-    final double topMargin = isCompact ? 18.0 : 30.0;
-    final double bottomMargin = isCompact ? 6.0 : 26.0;
+    final double leftMargin = isCompact ? 8.0 : 26.0;
+    final double rightMargin = isCompact ? 8.0 : 14.0;
+    final double topMargin = isCompact ? 18.0 : 26.0;
+    final double bottomMargin = isCompact ? 6.0 : 22.0;
 
     final double gridWidth = size.width - leftMargin - rightMargin;
     final double gridHeight = size.height - topMargin - bottomMargin;
@@ -145,7 +154,7 @@ class _GuitarFretboardPainter extends CustomPainter {
       }
     }
 
-    // Left fret numbers in detail mode (or baseFret label when > 1)
+    // Left fret numbers in detail mode
     if (!isCompact) {
       for (int f = 0; f < _fretSpaces; f++) {
         final int fretNumber = voicing.baseFret + f;
@@ -153,10 +162,10 @@ class _GuitarFretboardPainter extends CustomPainter {
         _drawCenteredText(
           canvas,
           '$fretNumber',
-          Offset(leftMargin - 16.0, centerY),
+          Offset(leftMargin - 13.0, centerY),
           TextStyle(
             fontFamily: WarmPaperTokens.fontMono,
-            fontSize: 12.0,
+            fontSize: 11.0,
             fontWeight: FontWeight.w600,
             color: colors.textMuted,
           ),
@@ -180,15 +189,15 @@ class _GuitarFretboardPainter extends CustomPainter {
         stringPaint,
       );
 
-      // Bottom string tuning labels (E A D G B e) in detail mode
+      // Bottom string tuning labels (E A D G B e) in non-compact mode
       if (!isCompact) {
         _drawCenteredText(
           canvas,
           _stringNames[s],
-          Offset(x, topMargin + gridHeight + 14.0),
+          Offset(x, topMargin + gridHeight + 12.0),
           TextStyle(
             fontFamily: WarmPaperTokens.fontMono,
-            fontSize: 12.0,
+            fontSize: 11.0,
             fontWeight: FontWeight.w600,
             color: colors.textMuted,
           ),
@@ -197,7 +206,9 @@ class _GuitarFretboardPainter extends CustomPainter {
     }
 
     // Above-nut markers (X muted, O open) + finger dots + anchor rings
-    final double dotRadius = isCompact ? 5.5 : 12.0;
+    final double dotRadius = isCompact
+        ? 5.5
+        : (stringSpacing * 0.40).clamp(6.8, 12.0);
     final Paint dotFillPaint = Paint()
       ..color = colors.accentTerracotta
       ..style = PaintingStyle.fill;
@@ -210,7 +221,7 @@ class _GuitarFretboardPainter extends CustomPainter {
       final int fret = s < voicing.frets.length ? voicing.frets[s] : -1;
       final int finger = s < voicing.fingers.length ? voicing.fingers[s] : 0;
       final double x = leftMargin + s * stringSpacing;
-      final double markerY = topMargin - (isCompact ? 9.0 : 15.0);
+      final double markerY = topMargin - (isCompact ? 9.0 : 13.0);
 
       if (fret < 0) {
         _drawCenteredText(
@@ -219,7 +230,7 @@ class _GuitarFretboardPainter extends CustomPainter {
           Offset(x, markerY),
           TextStyle(
             fontFamily: WarmPaperTokens.fontSans,
-            fontSize: isCompact ? 11.0 : 16.0,
+            fontSize: isCompact ? 11.0 : 14.0,
             fontWeight: FontWeight.w700,
             color: colors.textMuted,
           ),
@@ -234,7 +245,7 @@ class _GuitarFretboardPainter extends CustomPainter {
           Offset(x, markerY),
           TextStyle(
             fontFamily: WarmPaperTokens.fontSans,
-            fontSize: isCompact ? 10.0 : 14.0,
+            fontSize: isCompact ? 10.0 : 12.5,
             fontWeight: FontWeight.w700,
             color: colors.textPrimary,
           ),
@@ -255,21 +266,21 @@ class _GuitarFretboardPainter extends CustomPainter {
             dot.stringIndex == s && dot.fret == fret && dot.finger == finger,
       );
       if (isAnchor) {
-        canvas.drawCircle(center, dotRadius + 4.0, anchorRingPaint);
+        canvas.drawCircle(center, dotRadius + 3.5, anchorRingPaint);
       }
 
       canvas.drawCircle(center, dotRadius, dotFillPaint);
 
-      if (!isCompact && finger > 0) {
+      if (showFingerNumbers && finger > 0) {
         _drawCenteredText(
           canvas,
           '$finger',
           center,
-          const TextStyle(
+          TextStyle(
             fontFamily: WarmPaperTokens.fontMono,
-            fontSize: 13.0,
+            fontSize: dotRadius >= 10.0 ? 12.5 : 10.0,
             fontWeight: FontWeight.w700,
-            color: Color(0xFFFFFFFF),
+            color: const Color(0xFFFFFFFF),
           ),
         );
       }
@@ -299,6 +310,7 @@ class _GuitarFretboardPainter extends CustomPainter {
     return oldDelegate.voicing != voicing ||
         oldDelegate.colors != colors ||
         oldDelegate.isCompact != isCompact ||
+        oldDelegate.showFingerNumbers != showFingerNumbers ||
         oldDelegate.anchorDots != anchorDots;
   }
 }

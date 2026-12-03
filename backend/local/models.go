@@ -7,8 +7,20 @@ type ChordToken = chordpro.ChordToken
 type LyricLine = chordpro.LyricLine
 type SongSection = chordpro.SongSection
 type AnchorDot = chordpro.AnchorDot
-type ChordTransition = chordpro.ChordTransition
 type CapoRecommendation = chordpro.CapoRecommendation
+
+// ChordTransition describes the finger-pivot relationship, voicings, and song context between two chords.
+type ChordTransition struct {
+	FromChord        string        `json:"fromChord"`
+	ToChord          string        `json:"toChord"`
+	AnchorDots       []AnchorDot   `json:"anchorDots"`
+	CoachingTip      string        `json:"coachingTip"`
+	RecommendedBpm   int           `json:"recommendedBpm"`
+	FromVoicing      *ChordVoicing `json:"fromVoicing"`
+	ToVoicing        *ChordVoicing `json:"toVoicing"`
+	UsedInSongIds    []string      `json:"usedInSongIds"`
+	UsedInSongTitles []string      `json:"usedInSongTitles"`
+}
 
 // SongSummary represents a compact song row returned by list and recent-play queries.
 type SongSummary struct {

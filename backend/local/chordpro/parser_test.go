@@ -215,6 +215,27 @@ func TestComputeTransitionAnchorDots(t *testing.T) {
 	if len(gd.AnchorDots) != 0 {
 		t.Errorf("expected 0 anchor dots between G and D, got %+v", gd.AnchorDots)
 	}
+
+	// G -> C has 0 anchor dots
+	gc := ComputeTransition("G", gFrets, gFingers, "C", cFrets, cFingers, false)
+	if len(gc.AnchorDots) != 0 {
+		t.Errorf("expected 0 anchor dots between G and C, got %+v", gc.AnchorDots)
+	}
+
+	// C -> Am has 2 anchor dots: String 2 Fret 2 Finger 2, and String 4 Fret 1 Finger 1
+	amFrets := [6]int{-1, 0, 2, 2, 1, 0}
+	amFingers := [6]int{0, 0, 2, 3, 1, 0}
+	cam := ComputeTransition("C", cFrets, cFingers, "Am", amFrets, amFingers, false)
+	wantAm := []AnchorDot{
+		{StringIndex: 2, Fret: 2, Finger: 2},
+		{StringIndex: 4, Fret: 1, Finger: 1},
+	}
+	if !reflect.DeepEqual(cam.AnchorDots, wantAm) {
+		t.Errorf("C -> Am anchors mismatch: got %+v, want %+v", cam.AnchorDots, wantAm)
+	}
+	if cam.RecommendedBpm != 65 {
+		t.Errorf("expected recommendedBpm 65 for 2-anchor C -> Am, got %d", cam.RecommendedBpm)
+	}
 }
 
 func TestCombinedTransposeEasyModeCharIndexSafety(t *testing.T) {

@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'models/models.dart';
 import 'repositories/local_song_repository.dart';
+import 'screens/chords_library_screen.dart';
 import 'screens/songbook_home_screen.dart';
 import 'theme/warm_paper_theme.dart';
 
@@ -41,7 +41,7 @@ class _AppShellState extends State<AppShell> {
             onToggleTheme: widget.onToggleTheme,
           ),
           const _DiscoverPlaceholderTab(),
-          _ChordsPlaceholderTab(repository: widget.repository),
+          ChordsLibraryScreen(repository: widget.repository),
         ],
       ),
       bottomNavigationBar: Container(
@@ -196,61 +196,6 @@ class _DiscoverPlaceholderTab extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ChordsPlaceholderTab extends StatelessWidget {
-  const _ChordsPlaceholderTab({required this.repository});
-
-  final LocalSongRepository repository;
-
-  @override
-  Widget build(BuildContext context) {
-    final WarmPaperColors colors = WarmPaperTheme.of(context);
-    final List<ChordVoicing> openChords = repository.listChords(scope: 'open');
-
-    return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.symmetric(
-          horizontal: WarmPaperTokens.screenHorizontalPadding,
-          vertical: WarmPaperTokens.space20,
-        ),
-        children: <Widget>[
-          Text(
-            'Chords',
-            style: WarmPaperTypography.screenTitle(colors),
-          ),
-          const SizedBox(height: WarmPaperTokens.space16),
-          Container(
-            padding: const EdgeInsets.all(WarmPaperTokens.space16),
-            decoration: BoxDecoration(
-              color: colors.bgSubtle,
-              borderRadius: BorderRadius.circular(WarmPaperTokens.cardRadius),
-              border: Border.all(
-                color: colors.borderHairline,
-                width: WarmPaperTokens.borderWidth,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  'STARTER OPEN DECK (${openChords.length} CHORDS)',
-                  style: WarmPaperTypography.sectionTag(colors),
-                ),
-                const SizedBox(height: WarmPaperTokens.space8),
-                Text(
-                  'Interactive 2-column fretboard diagrams and Smooth Switch Drills (C <-> FMaj7) are queued for the next milestone.',
-                  style: WarmPaperTypography.meta(colors).copyWith(
-                    color: colors.textPrimary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
